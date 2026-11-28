@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+# build-kit — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
+"""run-bounded — run an agent/reviewer CLI so it can never hang silently (incident report:
+"you need to have system to mitigate stuck agent").
+
+What went wrong that night: `codex exec` was started without stdin closed, sat on "Reading
+additional input from stdin..." for ~20 minutes, and the harness only reported it when its own
+600s cap fired. A hang read as "still thinking".
+
+Guarantees:
+  * stdin is /dev/null — nothing can wait on a keyboard
+  * --timeout  hard wall-clock cap (default 480s)
+  * --idle     no output for this long = stuck (default 180s); output is streamed to --log and stdout
+  * on either, the WHOLE process group is killed (SIGTERM, then SIGKILL after 5s)
+  * last line is always one status line:  RUN-BOUNDED: OK | FAILED rc=N | TIMEOUT after Ns | STUCK: no output for Ns
+Exit codes: child's own rc; 124 timeout; 125 stuck (idle).
+
+usage: run-bounded [--timeout S] [--idle S] [--log FILE] -- <command> [args...]
+e.g.   run-bounded --log /tmp/review.txt -- codex exec --skip-git-repo-check -s read-only "Review ./x.diff ..."
+"""
+import os, sys, time, signal, subprocess, selectors, argparse, codecs
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--timeout", type=float, default=480)
+ap.add_argument("--idle", type=float, default=180)
+ap.add_argument("--log")
+ap.add_argument("cmd", nargs=argparse.REMAINDER)
+a = ap.parse_args()
+cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
+if not cmd:
+    ap.error("no command given")
+
+log = None
+decoder = None
+if a.log:
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    fd = os.open(a.log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)
+    log = os.fdopen(fd, "w", encoding="utf-8")
+p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                     start_new_session=True)            # own process group → killable as a tree
+sel = selectors.DefaultSelector()
+sel.register(p.stdout, selectors.EVENT_READ)
+start = last = time.monotonic()
+status, rc = None, None
+
+
+def kill_tree():
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(p.pid, sig)
+        except ProcessLookupError:
+            return
+        for _ in range(50):
+            if p.poll() is not None:
+                return
+            time.sleep(0.1)
+
+
+while True:
+    for key, _ in sel.select(timeout=1.0):
+        chunk = os.read(key.fileobj.fileno(), 65536)
+        if chunk:
+            last = time.monotonic()
+            sys.stdout.buffer.write(chunk); sys.stdout.flush()
+            if log:
+                log.write(decoder.decode(chunk)); log.flush()
+        else:
+            sel.unregister(key.fileobj)
+    if p.poll() is not None and not sel.get_map():
+        rc = p.returncode
+        status = "OK" if rc == 0 else f"FAILED rc={rc}"
+        break
+    now = time.monotonic()
+    if now - start > a.timeout:
+        kill_tree(); rc = 124; status = f"TIMEOUT after {int(now - start)}s"; break
+    if now - last > a.idle:
+        kill_tree(); rc = 125; status = f"STUCK: no output for {int(now - last)}s"; break
+
+line = f"RUN-BOUNDED: {status}  ({int(time.monotonic() - start)}s, cmd: {cmd[0]})"
+print("\n" + line, flush=True)
+if log:
+    log.write(decoder.decode(b"", final=True))
+    log.write("\n" + line + "\n"); log.close()
+sys.exit(rc)

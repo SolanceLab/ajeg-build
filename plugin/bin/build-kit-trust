@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+# build-kit — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
+"""Approve a repo on this machine: record sha256 of its .build-kit.json, package.json and lockfile outside the repo."""
+import hashlib, json, os, pathlib, sys
+
+if len(sys.argv) != 2:
+    print("Usage: build-kit-trust <repo>", file=sys.stderr)
+    sys.exit(2)
+repo = pathlib.Path(sys.argv[1]).resolve()
+if not repo.is_dir():
+    print("build-kit-trust: not a folder: %s" % repo, file=sys.stderr)
+    sys.exit(2)
+config = repo / ".build-kit.json"
+if config.is_symlink():
+    print("build-kit-trust: .build-kit.json is a symlink; replace it with a regular file", file=sys.stderr)
+    sys.exit(2)
+sha = lambda f: hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else None
+LOCKS = ("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb")
+trust = pathlib.Path(os.environ.get("HOME") or os.path.expanduser("~")) / ".config" / "build-kit" / "trusted.json"
+try:
+    data = json.loads(trust.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        data = {}
+except (OSError, ValueError):
+    data = {}
+data[str(repo)] = {"config": sha(config), "package": sha(repo / "package.json"), "locks": {name: sha(repo / name) for name in LOCKS if (repo / name).is_file()}}
+trust.parent.mkdir(parents=True, exist_ok=True)
+trust.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+print("trusted %s" % repo)

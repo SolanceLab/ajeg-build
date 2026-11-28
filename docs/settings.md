@@ -1,0 +1,42 @@
+# Ajeg settings
+
+## Per repository: `.build-kit.json`
+
+Place it in the target repository:
+
+```json
+{
+  "owner": "Riley",
+  "workspace": "/absolute/path/to/project",
+  "record": {"decisions": "notes/decisions.md"},
+  "verify": {
+    "fullCmd": "npm test",
+    "log": "build-scores.md",
+    "walkUrl": "http://localhost:3000"
+  }
+}
+```
+
+Prep, Debug and Build read settings from `args.repo` (the current directory when omitted). Explicit `owner` and `workspace` arguments override settings. A malformed settings file fails before work begins.
+
+Verify takes `fullCmd`, `log`, `walkUpdateCmd`, `walkStartCmd` and `walkUrl` from `verify`; explicit arguments win. `fullCmd` and `log` are required. Verify runs `fullCmd` through `build-kit-receipt`, which appends one line under the `<!-- work-map: newest first -->` anchor of the project DEVLOG and never stages or commits. The line reads `- <date> · session: <id> · project: <name> · receipt <scope> <HEAD sha>[+dirty] · cmd: <command> · exit <n> · <last output line> · <seconds>s`.
+
+Verify and Design use values from `.build-kit.json` only after `build-kit-trust <repo>` has approved its current contents on this machine, or for one run with `trustConfig: true`: its commands, and for Verify also where it writes (`log`, `devlog`) and what it opens (`walkUrl`). A value passed as an argument needs no approval. A symlinked `.build-kit.json` always needs `trustConfig: true`.
+
+## Per user: `~/.config/build-kit/`
+
+`BUILD_KIT_SETTINGS` names another path for `settings.json`. A missing file means every key has its default; a file that exists but cannot be read stops the run.
+
+| File | What it holds |
+|---|---|
+| `settings.json` | `owner_name`, `workspace`, `owner`, `signer` (optional signing script), `private_words` and `private_ids` (your own names the release gate refuses), `readme_byline` (one README line the private-name check lets through, exactly; default none), `handoff` (the shape you chose once), and path keys for the store and record checks |
+| `rules.json` | The laws `rule-check` audits: `{"script"?, "scriptLaws": [{key, needsRepo}], "rules": [{key, prompt, needsRepo}]}`. With no file the result is `NO_RULES`, never a pass |
+| `boundaries.json` | An array of strings: things fix agents must never touch. With none, `audit-fix` in fix mode refuses to start; audit-only still runs |
+
+## Lessons
+
+Learn keeps lessons in the project's `LESSONS.md` through `build-kit-lessons`: each lesson starts as proposed and becomes approved or dropped only with the owner's name and words. Prep reads the approved ones into its plan prompt.
+
+## Security
+
+The release gates are a seatbelt for honest mistakes by your own AI sessions, not a wall against determined bypasses. The signature check runs in git's pre-push hook, so it sees every `git push`, but not `gh release create`, visibility flips or `git push --no-verify`. The real lock is publishing only from GitHub Releases, with branch and tag rules and release approvals on the repo. Signing is optional and needs your own signer script in `settings.json`.

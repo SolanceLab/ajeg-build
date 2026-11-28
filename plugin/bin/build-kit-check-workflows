@@ -1,0 +1,98 @@
+#!/usr/bin/env node
+// build-kit — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
+import { readFile, readdir, stat } from 'node:fs/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
+
+export const BUILTIN_AGENT_TYPES = new Set([
+  'general-purpose',
+  'Explore',
+  'Plan',
+  'claude',
+  'statusline-setup',
+  'claude-code-guide',
+  'web-fetch',
+]);
+
+const defaultDirectory = fileURLToPath(new URL('../workflows/', import.meta.url));
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+// shortcut: regex scan of string literals; skips dynamic variables and does not strip comments or strings; switch to an AST parser if workflows build agentType dynamically or embed false-positive literals.
+const AGENT_TYPE_RE = /\bagentType\s*:\s*(['"])([^'"\n]*)\1/g;
+const PLUGIN_AGENT_TYPE_RE = /^[^:\s/\\]+:[^:\s/\\]+$/;
+
+async function loadLocalAgentTypes(agentsDir) {
+  const localAgents = new Set();
+  let entries;
+  try {
+    entries = await readdir(agentsDir, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return localAgents;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (!entry.name.endsWith('.md')) continue;
+    if (entry.isFile()) {
+      localAgents.add(entry.name.slice(0, -3));
+    } else if (entry.isSymbolicLink()) {
+      try {
+        if ((await stat(path.join(agentsDir, entry.name))).isFile()) {
+          localAgents.add(entry.name.slice(0, -3));
+        }
+      } catch {
+        // Ignore broken symlinks.
+      }
+    }
+  }
+  return localAgents;
+}
+
+function isKnownAgentType(agentType, localAgents) {
+  return BUILTIN_AGENT_TYPES.has(agentType)
+    || PLUGIN_AGENT_TYPE_RE.test(agentType)
+    || localAgents.has(agentType);
+}
+
+export async function checkWorkflows(directory = defaultDirectory, io = console) {
+  const workflowsDir = path.resolve(directory);
+  const agentsDir = path.resolve(workflowsDir, '..', 'agents');
+  let failed = false;
+  try {
+    const names = (await readdir(workflowsDir)).filter(name => name.endsWith('.js')).sort();
+    const localAgents = await loadLocalAgentTypes(agentsDir);
+    for (const name of names) {
+      try {
+        const source = await readFile(path.join(workflowsDir, name), 'utf8');
+        // Keep the metadata initializer intact: only its module export is removed.
+        new AsyncFunction(source.replace(/^export\s+const\s+meta\b/m, 'const meta'));
+        const unknown = new Set();
+        for (const match of source.matchAll(AGENT_TYPE_RE)) {
+          const agentType = match[2];
+          if (!isKnownAgentType(agentType, localAgents)) unknown.add(agentType);
+        }
+        if (unknown.size) {
+          failed = true;
+          for (const agentType of unknown) {
+            io.error(`FAIL ${name}: unknown agentType ${agentType}`);
+          }
+        } else {
+          io.log(`PASS ${name}`);
+        }
+      } catch (error) {
+        failed = true;
+        io.error(`FAIL ${name}: ${error.message}`);
+      }
+    }
+    if (!names.length) throw new Error('no workflows/*.js files found');
+  } catch (error) {
+    failed = true;
+    io.error(`FAIL workflows: ${error.message}`);
+  }
+  return !failed;
+}
+
+const invokedPath = (() => { try { return realpathSync(process.argv[1]); } catch { return path.resolve(process.argv[1] || ''); } })();
+if (process.argv[1] && import.meta.url === pathToFileURL(invokedPath).href) {
+  const ok = await checkWorkflows(process.argv[2] ?? defaultDirectory);
+  process.exitCode = ok ? 0 : 1;
+}
