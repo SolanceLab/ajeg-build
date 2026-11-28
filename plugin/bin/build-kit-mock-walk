@@ -1,0 +1,224 @@
+#!/usr/bin/env node
+// build-kit — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import os from 'node:os';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const VIEWPORTS = [
+  { width: 390, height: 844 },
+  { width: 1280, height: 800 },
+];
+const LOCKFILES = ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb'];
+const PLACEHOLDER_RE = /\b(?:sample|lorem|dummy)\b/i;
+const PEOPLE_KEYS = new Set(['people', 'users', 'members', 'team', 'staff', 'contacts', 'actors', 'participants']);
+const PIECE_KEYS = new Set(['pieces', 'records', 'items', 'tasks', 'matters', 'cases', 'documents', 'entries', 'projects', 'deliverables', 'work', 'screens', 'files']);
+
+export function resolvePlaywright(projectDir = process.cwd()) {
+  const req = createRequire(path.join(path.resolve(projectDir), 'package.json'));
+  try {
+    return req.resolve('playwright');
+  } catch {
+    return null;
+  }
+}
+
+function fileSha(file) {
+  try { return createHash('sha256').update(readFileSync(file)).digest('hex'); } catch { return null; }
+}
+
+// Loading playwright runs code from the target repo's node_modules, so the repo must be approved with build-kit-trust.
+export function isTrusted(projectDir) {
+  const dir = path.resolve(projectDir);
+  let real = dir;
+  try { real = realpathSync(dir); } catch {}
+  try {
+    const file = path.join(process.env.HOME || os.homedir(), '.config', 'build-kit', 'trusted.json');
+    const entry = JSON.parse(readFileSync(file, 'utf8'))[real];
+    const pkg = fileSha(path.join(real, 'package.json'));
+    const locks = entry && typeof entry.locks === 'object' && entry.locks ? entry.locks : {};
+    return Boolean(entry) && typeof entry === 'object' && pkg !== null && entry.package === pkg
+      && LOCKFILES.every(name => (locks[name] ?? null) === fileSha(path.join(real, name)));
+  } catch {
+    return false;
+  }
+}
+
+export function extractDemoTerms(data) {
+  const people = new Set();
+  const titles = new Set();
+  const add = (set, value) => {
+    if (typeof value === 'string' && value.trim()) set.add(value.trim());
+  };
+  const visit = (node, keyHint = '') => {
+    if (!node) return;
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        if (typeof item === 'string') {
+          if (PEOPLE_KEYS.has(keyHint)) add(people, item);
+          else if (PIECE_KEYS.has(keyHint)) add(titles, item);
+        } else {
+          visit(item, keyHint);
+        }
+      }
+      return;
+    }
+    if (typeof node !== 'object') return;
+    const isPerson = PEOPLE_KEYS.has(keyHint) || (typeof node.name === 'string' && typeof node.role === 'string');
+    if (isPerson) {
+      add(people, node.name);
+    } else if (typeof node.title === 'string') {
+      add(titles, node.title);
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (k === 'name' && isPerson) continue;
+      if (k === 'title' && !isPerson) continue;
+      if (v && typeof v === 'object') visit(v, k.toLowerCase());
+    }
+  };
+  visit(data);
+  return { people: [...people], titles: [...titles] };
+}
+
+export async function walkMock(mockPath, { projectDir = process.cwd(), demoDataPath } = {}) {
+  const resolvedMock = path.resolve(mockPath);
+  if (!existsSync(resolvedMock)) {
+    throw new Error(`mock file not found: ${resolvedMock}`);
+  }
+  const dataPath = demoDataPath
+    ? path.resolve(demoDataPath)
+    : path.join(path.dirname(resolvedMock), 'demo-data.json');
+  let demoTerms = null;
+  if (existsSync(dataPath)) {
+    const parsed = JSON.parse(await readFile(dataPath, 'utf8'));
+    demoTerms = extractDemoTerms(parsed);
+  }
+
+  const playwrightPath = resolvePlaywright(projectDir);
+  if (!playwrightPath) {
+    return { skipped: true, reason: 'browser walk skipped: playwright not installed', failures: [] };
+  }
+
+  // Walk up from the resolved entry to the package root (the folder holding playwright's package.json).
+  let pwRoot = path.dirname(playwrightPath);
+  while (!existsSync(path.join(pwRoot, 'package.json')) && path.dirname(pwRoot) !== pwRoot) pwRoot = path.dirname(pwRoot);
+  // Approval first: nothing in the repo runs, git included, before the owner approved it.
+  if (!isTrusted(projectDir)) {
+    throw new Error(`repo not approved on this machine (or package.json or a lockfile changed): run build-kit-trust ${path.resolve(projectDir)}`);
+  }
+  // The repo's own git config may name programs (fsmonitor, hooks): switch them off for this read.
+  const tracked = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', pwRoot, 'ls-files', '--', '.'],
+    { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' } });
+  // exit 128 (not a git repo) counts as untracked; anything else that is not 0 refuses
+  if (tracked.status !== 0 && tracked.status !== 128) {
+    throw new Error('could not check whether playwright is tracked in git; refusing to load it');
+  }
+  if (tracked.status === 0 && tracked.stdout.trim()) {
+    throw new Error('playwright is tracked in git; refusing to load it');
+  }
+  const req = createRequire(path.join(path.resolve(projectDir), 'package.json'));
+  const pw = req(playwrightPath);
+  const chromium = pw?.chromium ?? pw?.default?.chromium;
+  if (!chromium || typeof chromium.launch !== 'function') {
+    return { skipped: true, reason: 'browser walk skipped: playwright not installed', failures: [] };
+  }
+
+  const failures = [];
+  const url = pathToFileURL(resolvedMock).href;
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true });
+    let checkedDemo = false;
+    for (const viewport of VIEWPORTS) {
+      const page = await browser.newPage({ viewport });
+      const consoleErrors = [];
+      page.on('console', msg => {
+        if (typeof msg.type === 'function' && msg.type() === 'error') {
+          consoleErrors.push(typeof msg.text === 'function' ? msg.text() : String(msg));
+        }
+      });
+      page.on('pageerror', err => {
+        consoleErrors.push(err?.message || String(err));
+      });
+      try {
+        await page.goto(url, { waitUntil: 'load' });
+        const metrics = await page.evaluate(() => {
+          const doc = document.documentElement;
+          const body = document.body;
+          const visibleText = body ? (body.innerText ?? '') : '';
+          let fullText = visibleText;
+          if (body && typeof body.cloneNode === 'function') {
+            const clone = body.cloneNode(true);
+            for (const el of clone.querySelectorAll('script, style')) el.remove();
+            fullText = clone.textContent ?? visibleText;
+          }
+          return {
+            scrollWidth: doc ? doc.scrollWidth : 0,
+            clientWidth: doc ? doc.clientWidth : 0,
+            visibleText,
+            fullText,
+          };
+        });
+        for (const err of consoleErrors) {
+          failures.push(`console-error (${viewport.width}px): ${err}`);
+        }
+        if (metrics.scrollWidth > metrics.clientWidth) {
+          failures.push(`horizontal-scroll (${viewport.width}px): scrollWidth ${metrics.scrollWidth} > clientWidth ${metrics.clientWidth}`);
+        }
+        const match = PLACEHOLDER_RE.exec(`${metrics.visibleText || ''}\n${metrics.fullText || ''}`);
+        if (match) {
+          failures.push(`placeholder-text (${viewport.width}px): ${match[0]}`);
+        }
+        if (demoTerms && !checkedDemo) {
+          checkedDemo = true;
+          const squash = text => String(text).replace(/\s+/g, ' ').trim();
+          const haystack = squash(`${metrics.visibleText || ''}\n${metrics.fullText || ''}`);
+          for (const person of demoTerms.people) {
+            if (!haystack.includes(squash(person))) {
+              failures.push(`missing-demo-person: ${person}`);
+            }
+          }
+          for (const title of demoTerms.titles) {
+            if (!haystack.includes(squash(title))) {
+              failures.push(`missing-demo-title: ${title}`);
+            }
+          }
+        }
+      } finally {
+        await page.close();
+      }
+    }
+  } finally {
+    if (browser) await browser.close();
+  }
+  return { skipped: false, failures };
+}
+
+async function main() {
+  if (process.argv.length < 3 || process.argv.length > 5) {
+    console.error('Usage: build-kit-mock-walk <mock.html> [project-dir] [demo-data.json]');
+    process.exitCode = 2;
+    return;
+  }
+  const [mockPath, projectDir, demoDataPath] = process.argv.slice(2);
+  try {
+    const result = await walkMock(mockPath, { projectDir: projectDir || process.cwd(), demoDataPath });
+    if (result.skipped) {
+      console.log(result.reason);
+      return;
+    }
+    for (const failure of result.failures) console.error(`FAIL ${failure}`);
+    if (result.failures.length) process.exitCode = 1;
+    else console.log('PASS mock walk');
+  } catch (error) {
+    console.error(`FAIL input: ${error.message}`);
+    process.exitCode = 2;
+  }
+}
+
+const invokedPath = (() => { try { return realpathSync(process.argv[1]); } catch { return path.resolve(process.argv[1] || ''); } })();
+if (process.argv[1] && import.meta.url === pathToFileURL(invokedPath).href) await main();

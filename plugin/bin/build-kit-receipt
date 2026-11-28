@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+# build-kit — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
+"""build-kit-receipt — run a test command and append one receipt line to the project's DEVLOG.
+
+usage: build-kit-receipt [--scope full|quick] [--devlog FILE] [--session ID] [--project NAME] -- <command> [args...]
+
+The line goes directly under the `<!-- work-map: newest first -->` anchor of the DEVLOG
+(default: DEVLOG.md at the top of the git checkout you run it in):
+
+  - YYYY-MM-DD HH:MM · session: S · project: P · receipt <scope> <HEAD sha>[+dirty] · cmd: C · exit N · <last output line> · <seconds>s
+
+The wrapper writes only that one line and never stages or commits. The command's stdout and
+stderr come through merged on stdout, live. It exits with the command's own code, or 3 when the
+command passed but a receipt was asked for (inside a git checkout, or with --devlog) and could
+not be written. Outside a git checkout and without --devlog it just runs the command and
+passes its exit code through.
+"""
+import argparse
+import datetime
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+
+ANCHOR = '<!-- work-map: newest first -->'
+HASH_RE = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
+
+
+def clean(value, fallback):
+    if value is None:
+        return fallback
+    text = str(value).replace('\r', ' ').replace('\n', ' ').replace('·', '-').strip()[:200]
+    return text or fallback
+
+
+def receipt_line(when, session, project, scope, sha, dirty, command, exit_code, summary, seconds):
+    return '- %s · session: %s · project: %s · receipt %s %s%s · cmd: %s · exit %d · %s · %ds' % (
+        when, clean(session, 'unknown'), clean(project, 'unknown'), scope, sha,
+        '+dirty' if dirty else '', clean(command, 'unknown'), exit_code, clean(summary, 'no output'), seconds)
+
+
+def git(d, *args):
+    r = subprocess.run(['git', '-C', d, *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    return r.returncode, r.stdout
+
+
+def head_now(top):
+    rc, out = git(top, 'rev-parse', 'HEAD')
+    return out.strip() if rc == 0 else None
+
+
+def dirty(top, rel):
+    rc, out = git(top, 'status', '--porcelain', '--untracked-files=all', '--', '.', ':(exclude)' + rel)
+    return rc != 0 or any(line.strip() for line in out.splitlines())
+
+
+def append_receipt(devlog, top, line, project):
+    """Place the line under the work-map anchor, like work-map's ships.py does."""
+    target = os.path.realpath(devlog)
+    real_top = os.path.realpath(top)
+    if target == real_top or os.path.commonpath([target, real_top]) != real_top:
+        raise ValueError('%s is outside the repo %s' % (devlog, top))
+    mode = 0o644
+    if os.path.exists(target):
+        mode = os.stat(target).st_mode & 0o7777
+        with open(target, 'rb') as fh:
+            text = fh.read().decode('utf-8')
+        parts = text.splitlines(keepends=True)
+        anchors = [i + 1 for i, p in enumerate(parts) if p.strip() == ANCHOR]
+        if len(anchors) > 1:
+            raise ValueError('%s has %d work-map anchors; keep one' % (devlog, len(anchors)))
+        if anchors:
+            above = ''.join(parts[:anchors[0]])
+            below = ''.join(parts[anchors[0]:])
+            if not above.endswith('\n'):
+                above += '\n'
+            new = above + line + '\n' + below
+        else:
+            new = text + ('' if text.endswith('\n') or not text else '\n') + line + '\n'
+    else:
+        new = '# %s DEVLOG\n\n%s\n%s\n' % (project, ANCHOR, line)
+    # shortcut: single-writer DEVLOG; add file locking before concurrent writers are supported.
+    tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(target), delete=False)
+    try:
+        with tmp:
+            tmp.write(new.encode('utf-8'))
+            os.fchmod(tmp.fileno(), mode)
+        os.replace(tmp.name, target)
+    finally:
+        if os.path.exists(tmp.name):
+            os.unlink(tmp.name)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog='build-kit-receipt')
+    ap.add_argument('--scope', choices=['full', 'quick'], default='full')
+    ap.add_argument('--devlog')
+    ap.add_argument('--session')
+    ap.add_argument('--project')
+    ap.add_argument('cmd', nargs=argparse.REMAINDER)
+    args = ap.parse_args(argv)
+    cmd = args.cmd[1:] if args.cmd and args.cmd[0] == '--' else args.cmd
+    if not cmd:
+        ap.error('no command given')
+
+    top = sha = devlog = rel = None
+    is_dirty_before = False
+    r = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, cwd=os.getcwd())
+    if r.returncode == 0 and r.stdout.strip():
+        top = r.stdout.strip()
+        rc0, out = git(top, 'rev-parse', 'HEAD')
+        if rc0 == 0 and HASH_RE.fullmatch(out.strip()):
+            sha = out.strip()
+        if args.devlog:
+            devlog = os.path.abspath(args.devlog)
+        else:
+            devlog = os.path.join(top, 'DEVLOG.md')
+        if sha:
+            rel = os.path.relpath(os.path.realpath(devlog), os.path.realpath(top))
+            is_dirty_before = dirty(top, rel)
+    elif args.devlog:
+        devlog = os.path.abspath(args.devlog)
+    asked = bool(top or args.devlog)
+
+    t0 = time.monotonic()
+    tail = b''
+    try:
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except FileNotFoundError:
+        print('build-kit-receipt: command not found: %s' % cmd[0], file=sys.stderr)
+        rc, summary = 127, 'command not found'
+    except OSError as err:  # not executable, a directory, ...
+        print('build-kit-receipt: cannot run %s: %s' % (cmd[0], err), file=sys.stderr)
+        rc, summary = 126, 'command could not run'
+    else:
+        fd = p.stdout.fileno()
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+            tail = (tail + chunk)[-8192:]
+        rc = p.wait()
+        lines = [l for l in tail.decode('utf-8', 'replace').splitlines() if l.strip()]
+        summary = lines[-1] if lines else ''
+    seconds = int(round(time.monotonic() - t0))
+
+    def fail(why):
+        print('build-kit-receipt: no receipt written: %s' % why, file=sys.stderr)
+        return rc if rc != 0 else 3
+
+    if not asked:
+        return rc
+    if top is None or sha is None:
+        return fail('not inside a git checkout with a commit')
+    line = receipt_line(datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
+                        args.session or os.environ.get('BUILD_KIT_SESSION') or os.environ.get('WORK_MAP_SESSION'),
+                        args.project or os.path.basename(top), args.scope, sha,
+                        is_dirty_before or dirty(top, rel) or head_now(top) != sha,  # HEAD moved during the run
+                        shlex.join(cmd), rc, summary, seconds)
+    try:
+        append_receipt(devlog, top, line, args.project or os.path.basename(top))
+    except (OSError, ValueError) as err:
+        return fail(err)
+    return rc
+
+
+if __name__ == '__main__':
+    sys.exit(main())

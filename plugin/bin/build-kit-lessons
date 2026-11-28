@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+# build-kit — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
+"""build-kit-lessons — keep a project's lessons, each one proposed first and approved or dropped only in the owner's own words.
+
+usage:
+  build-kit-lessons [--file FILE] propose --step STEP --lesson TEXT --evidence TEXT
+  build-kit-lessons [--file FILE] list [--status proposed|approved|dropped]
+  build-kit-lessons [--file FILE] approve Ln --who NAME --words TEXT [--lesson TEXT]
+  build-kit-lessons [--file FILE] drop Ln --who NAME --words TEXT
+  build-kit-lessons [--file FILE] approved
+  build-kit-lessons [--file FILE] repeats
+
+The file is LESSONS.md at the top of the git checkout you run it in (or --file). Each record is one line:
+
+  - L1 · YYYY-MM-DD · proposed · step: S · lesson: T · evidence: E
+
+approve and drop refuse without the owner's name and words and append them to the line. The tool never
+stages or commits. list, approved and repeats print nothing and exit 0 when there is no file.
+"""
+import argparse
+import datetime
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+ANCHOR = '<!-- build-kit lessons: one line each, appended below -->'
+STEPS = ('prep', 'design', 'build', 'verify', 'debug', 'ship', 'learn')
+SEP = ' · '
+RECORD_RE = re.compile(
+    r'^- L(\d+) · (\d{4}-\d{2}-\d{2}) · (proposed|approved|dropped) · step: (prep|design|build|verify|debug|ship|learn)'
+    r' · lesson: (.*?) · evidence: (.*?)(?: · (?:yes|no): (.*?) \("(.*)"\))?$')
+HEADER = '# Lessons\n\nProposed lessons wait for the owner. Only approved lessons are read by the next Prep.\n\n'
+
+
+def today():
+    return datetime.date.today().isoformat()
+
+
+def clean(value, quotes=False):
+    text = str(value if value is not None else '').replace('\r', ' ').replace('\n', ' ').replace('·', '-')
+    if quotes:
+        text = text.replace('"', "'")
+    return ' '.join(text.split())[:400]
+
+
+def find_file(arg):
+    if arg:
+        return os.path.abspath(arg)
+    r = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, cwd=os.getcwd())
+    if r.returncode == 0 and r.stdout.strip():
+        return os.path.join(r.stdout.strip(), 'LESSONS.md')
+    return None
+
+
+def trusted_here(path):
+    """Only a local, untracked file counts: approvals are made on this machine, never pulled in.
+    Fails closed: any doubt (a link anywhere on the path, a git error) means the lessons are not read."""
+    if not os.path.exists(path):
+        return True
+    full = os.path.abspath(path)
+    d, name = os.path.split(full)
+    # The file itself must not be a link (folders above it may be: on macOS /var and /tmp are links).
+    if os.path.islink(full) or os.path.realpath(full) != os.path.join(os.path.realpath(d), name):
+        return False
+    env = {k: v for k, v in os.environ.items() if k not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')}
+    git = ['git', '-c', 'core.fsmonitor=false', '-C', d]
+    try:
+        inside = subprocess.run(git + ['rev-parse', '--is-inside-work-tree'], capture_output=True, text=True,
+                                stdin=subprocess.DEVNULL, env=env)
+        if inside.returncode != 0:
+            return 'not a git repository' in inside.stderr  # no checkout at all: a plain local file
+        listed = subprocess.run(git + ['ls-files', '-z', '--', '.'], capture_output=True, text=True,
+                                stdin=subprocess.DEVNULL, env=env)
+    except OSError:
+        return False
+    if listed.returncode != 0:
+        return False
+    # Compare without case: on this Mac LESSONS.md and lessons.md are the same file, but git keeps the exact name.
+    return not any(entry.casefold() == name.casefold() for entry in listed.stdout.split('\0') if entry)
+
+
+def read_text(path):
+    if not os.path.exists(path):
+        return ''
+    with open(path, 'rb') as fh:
+        return fh.read().decode('utf-8')
+
+
+def write_atomic(path, text):
+    mode = os.stat(path).st_mode & 0o7777 if os.path.exists(path) else 0o644
+    tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False)
+    try:
+        with tmp:
+            tmp.write(text.encode('utf-8'))
+            os.fchmod(tmp.fileno(), mode)
+        os.replace(tmp.name, path)
+    finally:
+        if os.path.exists(tmp.name):
+            os.unlink(tmp.name)
+
+
+def parse(text):
+    """Return (parts, records): parts keep every line verbatim; records are (index, match)."""
+    parts = text.splitlines(keepends=True)
+    records = []
+    for i, p in enumerate(parts):
+        m = RECORD_RE.match(p.rstrip('\r\n'))
+        if m:
+            records.append((i, m))
+    return parts, records
+
+
+def build_line(n, date, status, step, lesson, evidence, who=None, words=None):
+    line = '- L%d%s%s%s%s%sstep: %s%slesson: %s%sevidence: %s' % (n, SEP, date, SEP, status, SEP, step, SEP, lesson, SEP, evidence)
+    if who is not None:
+        line += '%s%s: %s ("%s")' % (SEP, 'yes' if status == 'approved' else 'no', who, words)
+    return line
+
+
+def need(value, what, quotes=False):
+    out = clean(value, quotes)
+    if not out:
+        print('build-kit-lessons: %s is required' % what, file=sys.stderr)
+        return None
+    return out
+
+
+def anchor_index(parts):
+    idx = [i for i, p in enumerate(parts) if p.strip() == ANCHOR]
+    return idx
+
+
+def cmd_propose(args, path):
+    lesson, evidence = need(args.lesson, '--lesson'), need(args.evidence, '--evidence')
+    if lesson is None or evidence is None:
+        return 2
+    text = read_text(path)
+    if not text:
+        text = HEADER + ANCHOR + '\n'
+    parts, records = parse(text)
+    anchors = anchor_index(parts)
+    if len(anchors) > 1:
+        print('build-kit-lessons: %s has %d lesson anchors; keep one' % (path, len(anchors)), file=sys.stderr)
+        return 3
+    if not parts[-1].endswith('\n'):
+        parts[-1] += '\n'
+    if not anchors:
+        parts.append(ANCHOR + '\n')
+        anchors = [len(parts) - 1]
+    n = 1 + max([int(m.group(1)) for _, m in records] or [0])
+    line = build_line(n, today(), 'proposed', args.step, lesson, evidence)
+    at = (records[-1][0] if records else anchors[0]) + 1
+    parts.insert(at, line + '\n')
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    write_atomic(path, ''.join(parts))
+    print(line)
+    return 0
+
+
+def cmd_decide(args, path, status):
+    if not re.fullmatch(r'L\d+', args.id):
+        print('build-kit-lessons: id must look like L1', file=sys.stderr)
+        return 2
+    who, words = need(args.who, '--who', quotes=True), need(args.words, '--words', quotes=True)
+    if who is None or words is None:
+        return 2
+    lesson = None
+    if status == 'approved' and args.lesson is not None:
+        lesson = need(args.lesson, '--lesson')
+        if lesson is None:
+            return 2
+    parts, records = parse(read_text(path))
+    num = int(args.id[1:])
+    for i, m in records:
+        if int(m.group(1)) == num:
+            if m.group(3) != 'proposed':
+                print('build-kit-lessons: %s already %s' % (args.id, m.group(3)), file=sys.stderr)
+                return 1
+            line = build_line(num, m.group(2), status, m.group(4), lesson or m.group(5), m.group(6), who, words)
+            parts[i] = line + ('\n' if parts[i].endswith('\n') else '')
+            write_atomic(path, ''.join(parts))
+            print(line)
+            return 0
+    print('build-kit-lessons: no such lesson %s' % args.id, file=sys.stderr)
+    return 1
+
+
+def lines_with(path, status):
+    parts, records = parse(read_text(path))
+    return [(parts[i].rstrip('\r\n'), m) for i, m in records if status is None or m.group(3) == status]
+
+
+def cmd_repeats(path):
+    by_step = {}
+    for _, m in lines_with(path, 'approved'):
+        by_step.setdefault(m.group(4), []).append('L' + m.group(1))
+    for step in STEPS:
+        ids = by_step.get(step, [])
+        if len(ids) >= 2:
+            print('%s%s%d approved lessons: %s' % (step, SEP, len(ids), ', '.join(ids)))
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog='build-kit-lessons')
+    ap.add_argument('--file')
+    sub = ap.add_subparsers(dest='command', required=True)
+    p = sub.add_parser('propose')
+    p.add_argument('--step', required=True, choices=STEPS)
+    p.add_argument('--lesson', required=True)
+    p.add_argument('--evidence', required=True)
+    p = sub.add_parser('list')
+    p.add_argument('--status', choices=('proposed', 'approved', 'dropped'))
+    p = sub.add_parser('approve')
+    p.add_argument('id')
+    p.add_argument('--who')
+    p.add_argument('--words')
+    p.add_argument('--lesson')
+    p = sub.add_parser('drop')
+    p.add_argument('id')
+    p.add_argument('--who')
+    p.add_argument('--words')
+    sub.add_parser('approved')
+    sub.add_parser('repeats')
+    args = ap.parse_args(argv)
+
+    path = find_file(args.file)
+    if path is None:
+        if args.command in ('list', 'approved', 'repeats'):
+            return 0
+        print('build-kit-lessons: not inside a git checkout; pass --file', file=sys.stderr)
+        return 3
+    if args.command == 'propose':
+        return cmd_propose(args, path)
+    if args.command in ('approve', 'drop'):
+        return cmd_decide(args, path, 'approved' if args.command == 'approve' else 'dropped')
+    if args.command in ('approved', 'repeats') and not trusted_here(path):
+        # A LESSONS.md that arrived through git (cloned or merged) was not confirmed on this machine:
+        # its "approved" lines could be written by anyone, so they never steer a plan.
+        print('build-kit-lessons: %s is tracked in git or a symlink; lessons are kept local, so none are read' % path,
+              file=sys.stderr)
+        return 0
+    if args.command == 'repeats':
+        return cmd_repeats(path)
+    status = {'list': getattr(args, 'status', None), 'approved': 'approved'}[args.command]
+    for line, _ in lines_with(path, status):
+        print(line)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

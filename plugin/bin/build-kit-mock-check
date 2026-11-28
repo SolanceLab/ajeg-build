@@ -1,0 +1,130 @@
+#!/usr/bin/env node
+// build-kit — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
+import { realpathSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+
+function attributes(tag) {
+  const result = {};
+  for (const match of tag.matchAll(/([^\s=<>/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+    result[match[1].toLowerCase()] = (match[2] ?? match[3] ?? match[4]).trim();
+  }
+  return result;
+}
+
+// Follow srcset's URL-token boundary: data URLs may contain commas internally.
+function srcsetUrls(value) {
+  const urls = [];
+  let rest = value;
+  while (rest) {
+    rest = rest.replace(/^[\s,]+/, '');
+    if (!rest) break;
+    const token = /^\S+/.exec(rest)[0];
+    urls.push(token.replace(/,+$/, ''));
+    rest = rest.slice(token.length);
+    if (!token.endsWith(',')) {
+      const separator = rest.indexOf(',');
+      rest = separator < 0 ? '' : rest.slice(separator + 1);
+    }
+  }
+  return urls;
+}
+
+export function checkMock(html, story) {
+  const failures = [];
+  const fail = (reason, detail) => failures.push(`${reason}: ${detail}`);
+  // shortcut: static HTML and literal hash links only; use browser verification for computed routes.
+  const markup = html.replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, match => match.slice(0, match.indexOf('>') + 1));
+  const tags = [...markup.matchAll(/<\/?([a-z][\w:-]*)\b[^>]*>/gi)];
+  const routes = new Set();
+  const screenRoutes = new Set();
+  const links = [];
+  const stack = [];
+  let viewport = false;
+  const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+  for (const [tag, rawName] of tags) {
+    const name = rawName.toLowerCase();
+    if (tag.startsWith('</')) {
+      const index = stack.findLastIndex(entry => entry.name === name);
+      if (index >= 0) stack.length = index;
+      continue;
+    }
+    const attrs = attributes(tag);
+    if (attrs.id) {
+      routes.add(attrs.id);
+      if (['section', 'article'].includes(name) || /\bdata-screen(?:\s|=|>)/i.test(tag)) screenRoutes.add(attrs.id);
+    }
+    if (name === 'meta' && attrs.name?.toLowerCase() === 'viewport' && attrs.content) viewport = true;
+    for (const attr of ['src', 'href', 'srcset', 'poster', 'data']) {
+      const urls = attr === 'srcset' ? srcsetUrls(attrs[attr] || '') : [attrs[attr]];
+      for (const url of urls) {
+        if (url && !/^(?:#|data:|about:)/i.test(url)) {
+          fail('external-resource', `${name} ${attr}=${url}`);
+        }
+      }
+    }
+    if (attrs.href?.startsWith('#') && attrs.href.length > 1) {
+      links.push({ target: attrs.href.slice(1), owners: stack.map(entry => entry.id).filter(Boolean).concat(attrs.id || []) });
+    }
+    if (!voidTags.has(name) && name !== 'script' && name !== 'style' && !tag.endsWith('/>')) stack.push({ name, id: attrs.id });
+  }
+  if (!viewport) fail('missing-viewport', 'viewport meta required');
+  const visibleText = markup.replace(/<[^>]*>/g, ' ');
+  if (/\b(?:sample|lorem|dummy)\b/i.test(visibleText)) fail('placeholder-text', 'sample, lorem or dummy');
+  const resourceMarkup = html.replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '');
+  const resourceText = [
+    ...[...resourceMarkup.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)].map(match => match[1]),
+    ...tags.map(([tag]) => attributes(tag).style || ''),
+  ].join('\n');
+  if (/@import\b/i.test(resourceText)) fail('external-resource', 'CSS import');
+  for (const match of resourceText.matchAll(/\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi)) {
+    const url = (match[1] ?? match[2] ?? match[3]).trim();
+    if (!/^(?:data:|#)/i.test(url)) fail('external-resource', `CSS url=${url}`);
+  }
+  // Screen entries accept `#id`, `id="id"`, `screen: id`, or `- id: description`.
+  const heading = /^#{1,6}\s+.*screens?\b.*$/im.exec(story);
+  let screenText = '';
+  if (heading) {
+    const rest = story.slice(heading.index + heading[0].length);
+    const level = /^#+/.exec(heading[0])[0].length;
+    screenText = rest.split(new RegExp(`\\n#{1,${level}}\\s`))[0];
+  }
+  const screens = new Set();
+  for (const line of screenText.split('\n')) {
+    const explicit = [...line.matchAll(/#([A-Za-z][\w:-]*)|\bid\s*=\s*["'`]([A-Za-z][\w:-]*)["'`]|\bscreen\s*(?:id)?\s*:\s*`?([A-Za-z][\w:-]*)/gi)];
+    for (const match of explicit) screens.add(match[1] || match[2] || match[3]);
+    if (!explicit.length) {
+      const entry = /^\s*(?:[-*+] |\d+[.)] )\s*`?([A-Za-z][\w-]*)`?\s*[:—–]/.exec(line);
+      if (entry) screens.add(entry[1]);
+    }
+  }
+  if (!screens.size) fail('missing-screen-list', 'use a Screens heading and explicit screen IDs');
+  for (const screen of new Set([...screens, ...screenRoutes])) {
+    if (!routes.has(screen)) fail('missing-route', screen);
+    if (!links.some(link => link.target === screen && !link.owners.includes(screen))) {
+      fail('unlinked-route', screen);
+    }
+  }
+  return failures;
+}
+
+async function main() {
+  if (process.argv.length !== 4) {
+    console.error('Usage: build-kit-mock-check <mock.html> <demo-story.md>');
+    process.exitCode = 2;
+    return;
+  }
+  try {
+    const [html, story] = await Promise.all(process.argv.slice(2).map(file => readFile(file, 'utf8')));
+    const failures = checkMock(html, story);
+    for (const failure of failures) console.error(`FAIL ${failure}`);
+    if (failures.length) process.exitCode = 1;
+    else console.log('PASS mock checks');
+  } catch (error) {
+    console.error(`FAIL input: ${error.message}`);
+    process.exitCode = 2;
+  }
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main();

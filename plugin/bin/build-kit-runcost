@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+# build-kit — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
+"""build-kit-runcost — append one run-cost line to the project's DEVLOG from a workflow's result JSON.
+
+usage: build-kit-runcost --workflow NAME [--devlog FILE] [--session ID] [--project NAME] [--result FILE] < result.json
+
+A workflow cannot read its own cost; the harness hands the real totals to the caller after the run.
+This reads that result (the object with totalTokens and workflowProgress, bare or wrapped in text)
+and puts one line directly under the `<!-- work-map: newest first -->` anchor of the DEVLOG:
+
+  - YYYY-MM-DD HH:MM · session: S · project: P · run <workflow> <status> · tokens N · time Mm · top: <label> N, ...
+
+Missing fields are written as "unknown" with a note on stderr (exit 0). No JSON at all: exit 2,
+nothing written. A DEVLOG that cannot be written: exit 3. Never stages or commits.
+"""
+import argparse
+import datetime
+import json
+import math
+import os
+import subprocess
+import sys
+import tempfile
+
+ANCHOR = '<!-- work-map: newest first -->'
+KEYS = ('totalTokens', 'workflowProgress')
+
+
+def clean(value, fallback):
+    if value is None:
+        return fallback
+    text = str(value).replace('\r', ' ').replace('\n', ' ').replace('·', '-').strip()[:200]
+    return text or fallback
+
+
+def num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def has_keys(d):
+    return isinstance(d, dict) and any(k in d for k in KEYS)
+
+
+def inner(d):
+    """The dict d itself or one nested once in a string/dict value, when it holds the result keys."""
+    if has_keys(d):
+        return d
+    for v in d.values():
+        if isinstance(v, str):
+            try:
+                v = json.loads(v)
+            except ValueError:
+                continue
+        if has_keys(v):
+            return v
+    return None
+
+
+def extract_json(text):
+    try:
+        whole = json.loads(text.strip())
+    except ValueError:
+        whole = None
+    if isinstance(whole, dict):
+        found = inner(whole)
+        if found is not None:
+            return found
+    dec = json.JSONDecoder()
+    first = whole if isinstance(whole, dict) else None
+    i = text.find('{')
+    while i != -1:
+        try:
+            obj, _ = dec.raw_decode(text, i)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict):
+            found = inner(obj)
+            if found is not None:
+                return found
+            if first is None:
+                first = obj
+        i = text.find('{', i + 1)
+    return first
+
+
+def resolve_status(data):
+    if isinstance(data.get('status'), str):
+        return data['status']
+    res = data.get('result')
+    if isinstance(res, dict) and isinstance(res.get('status'), str):
+        return res['status']
+    if data.get('ok') is True:
+        return 'ok'
+    if data.get('ok') is False:
+        return 'failed'
+    return 'unknown'
+
+
+def run_line(when, session, project, workflow, data):
+    total = data.get('totalTokens')
+    total = total if num(total) else 'unknown'
+    prog = data.get('workflowProgress')
+    steps = [p for p in prog if isinstance(p, dict)] if isinstance(prog, list) else []
+    ms = [p['durationMs'] for p in steps if num(p.get('durationMs'))]
+    minutes = '%dm' % round(sum(ms) / 60000) if ms else 'unknown'
+    withtok = sorted((p for p in steps if num(p.get('tokens'))), key=lambda p: -p['tokens'])[:3]
+    top = ', '.join('%s %s' % (clean(p.get('label') or p.get('model'), 'step'), p['tokens']) for p in withtok) or 'none'
+    return '- %s · session: %s · project: %s · run %s %s · tokens %s · time %s · top: %s' % (
+        when, clean(session, 'unknown'), clean(project, 'unknown'), clean(workflow, 'unknown'),
+        clean(resolve_status(data), 'unknown'), total, minutes, top)
+
+
+def append_line(devlog, line, project):
+    """Place the line under the work-map anchor, like build-kit-receipt does."""
+    target = os.path.abspath(devlog)
+    if os.path.islink(target):  # never write through a link: it could point anywhere
+        raise ValueError('%s is a link; write the cost line to a real file' % target)
+    mode = 0o644
+    if os.path.exists(target):
+        mode = os.stat(target).st_mode & 0o7777
+        with open(target, 'rb') as fh:
+            text = fh.read().decode('utf-8')
+        parts = text.splitlines(keepends=True)
+        anchors = [i + 1 for i, p in enumerate(parts) if p.strip() == ANCHOR]
+        if len(anchors) > 1:
+            raise ValueError('%s has %d work-map anchors; keep one' % (devlog, len(anchors)))
+        if anchors:
+            above = ''.join(parts[:anchors[0]])
+            below = ''.join(parts[anchors[0]:])
+            if not above.endswith('\n'):
+                above += '\n'
+            new = above + line + '\n' + below
+        else:
+            new = text + ('' if text.endswith('\n') or not text else '\n') + line + '\n'
+    else:
+        new = '# %s DEVLOG\n\n%s\n%s\n' % (project, ANCHOR, line)
+    # shortcut: single-writer DEVLOG; add file locking before concurrent writers are supported.
+    tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(target), delete=False)
+    try:
+        with tmp:
+            tmp.write(new.encode('utf-8'))
+            os.fchmod(tmp.fileno(), mode)
+        os.replace(tmp.name, target)
+    finally:
+        if os.path.exists(tmp.name):
+            os.unlink(tmp.name)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog='build-kit-runcost')
+    ap.add_argument('--workflow', required=True)
+    ap.add_argument('--devlog')
+    ap.add_argument('--session')
+    ap.add_argument('--project')
+    ap.add_argument('--result')
+    args = ap.parse_args(argv)
+    if args.result:
+        try:
+            with open(args.result, 'rb') as fh:
+                text = fh.read().decode('utf-8', 'replace')
+        except OSError as err:
+            print('build-kit-runcost: cannot read %s: %s' % (args.result, err), file=sys.stderr)
+            return 2
+    else:
+        text = sys.stdin.read()
+    data = extract_json(text)
+    if data is None:
+        print('build-kit-runcost: no JSON result found; nothing written', file=sys.stderr)
+        return 2
+    base = os.path.dirname(os.path.abspath(args.devlog)) if args.devlog else os.getcwd()
+    if not os.path.isdir(base):
+        base = os.getcwd()
+    r = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, cwd=base)
+    top = r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+    project = args.project or os.path.basename(top or base)
+    devlog = os.path.abspath(args.devlog) if args.devlog else os.path.join(top or base, 'DEVLOG.md')
+    session = args.session or os.environ.get('BUILD_KIT_SESSION') or os.environ.get('WORK_MAP_SESSION')
+    line = run_line(datetime.datetime.now().strftime('%Y-%m-%d %H:%M'), session, project, args.workflow, data)
+    try:
+        append_line(devlog, line, project)
+    except (OSError, ValueError) as err:
+        print('build-kit-runcost: not recorded: %s' % err, file=sys.stderr)
+        return 3
+    print(line)
+    missing = []
+    if not num(data.get('totalTokens')):
+        missing.append('totalTokens')
+    if not isinstance(data.get('workflowProgress'), list):
+        missing.append('workflowProgress')
+    if resolve_status(data) == 'unknown':
+        missing.append('status')
+    if missing:
+        print('build-kit-runcost: missing in result: %s (written as unknown)' % ', '.join(missing), file=sys.stderr)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

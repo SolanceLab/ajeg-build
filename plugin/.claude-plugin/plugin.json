@@ -1,0 +1,10 @@
+{
+  "name": "ajeg",
+  "version": "0.8.2",
+  "description": "The seven build steps for anything that ends up in a repo or in front of people (code, pages, READMEs, documents, designs): talk it through with a sketch, plan, design what people see, build, verify, ship with the release checks, learn.",
+  "author": {
+    "name": "House of Solance",
+    "url": "https://github.com/SolanceLab"
+  },
+  "license": "PolyForm-Noncommercial-1.0.0"
+}

@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+# build-kit — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
+"""Maintain only the build-kit score table in a Markdown log."""
+import argparse
+from datetime import datetime
+from pathlib import Path
+import re
+import sys
+
+COLUMNS = ['Item', 'Ask', 'Nod', 'Walkable', 'Walked', 'Asked → walkable',
+           'Rework rounds', 'Tokens', 'Status', 'Lesson']
+HEADER = '| ' + ' | '.join(COLUMNS) + ' |'
+SEPARATOR = '| ' + ' | '.join(['---'] * len(COLUMNS)) + ' |'
+STATUSES = ['waiting for nod', 'in build', 'verify failed', 'ready to walk', 'walked']
+TIME_FORMAT = '%Y-%m-%d %H:%M'
+
+
+def escape(value):
+    return value.replace('\\', '\\\\').replace('|', '\\|').replace('\r', ' ').replace('\n', ' ')
+
+
+def cells(line):
+    """Decode escaped cells without splitting escaped pipes."""
+    if not line.strip().startswith('|') or not line.strip().endswith('|'):
+        return None
+    parts = []
+    current = ''
+    escaped = False
+    for char in line.strip()[1:-1]:
+        if escaped:
+            current += char
+            escaped = False
+        elif char == '\\':
+            escaped = True
+        elif char == '|':
+            parts.append(current.removeprefix(' ').removesuffix(' '))
+            current = ''
+        else:
+            current += char
+    if escaped:
+        current += '\\'
+    parts.append(current.removeprefix(' ').removesuffix(' '))
+    return parts if len(parts) == len(COLUMNS) else None
+
+
+def row_text(row):
+    return '| ' + ' | '.join(escape(value) for value in row) + ' |\n'
+
+
+def table_rows(lines):
+    """Stop at the first non-row; unrelated and older tables stay opaque."""
+    for index, line in enumerate(lines):
+        if line.rstrip('\r\n') == HEADER:
+            start = index + 1
+            if start >= len(lines) or not re.fullmatch(r'\|(?:\s*:?-+:?\s*\|){10}\s*', lines[start].strip()):
+                raise ValueError('score table header has no valid separator')
+            end = start + 1
+            rows = []
+            while end < len(lines):
+                row = cells(lines[end])
+                if row is None:
+                    break
+                rows.append((end, row))
+                end += 1
+            return rows, end
+    return [], None
+
+
+def timestamp(value):
+    if value == 'now':
+        return datetime.now().strftime(TIME_FORMAT)
+    datetime.strptime(value, TIME_FORMAT)
+    return value
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--log', required=True, type=Path)
+    commands = parser.add_subparsers(dest='command', required=True)
+    commands.add_parser('init')
+    edit = commands.add_parser('set')
+    edit.add_argument('--item', required=True)
+    for field in ['ask', 'nod', 'walkable', 'walked']:
+        edit.add_argument('--' + field, type=timestamp)
+    for field in ['tokens', 'lesson']:
+        edit.add_argument('--' + field)
+    edit.add_argument('--status', choices=STATUSES)
+    rework = commands.add_parser('rework')
+    rework.add_argument('--item', required=True)
+    show = commands.add_parser('show')
+    show.add_argument('--item')
+    args = parser.parse_args(argv)
+    try:
+        if args.command == 'init':
+            try:
+                with args.log.open('x', encoding='utf-8') as handle:
+                    handle.write('# Build scores\n\n' + HEADER + '\n' + SEPARATOR + '\n')
+            except FileExistsError:
+                pass
+            return 0
+        # Preserve untouched lines, including their original newline characters.
+        with args.log.open(encoding='utf-8', newline='') as handle:
+            lines = handle.readlines()
+        rows, end = table_rows(lines)
+        if args.command == 'show':
+            want = None if args.item is None else args.item.replace('\r', ' ').replace('\n', ' ')
+            for _, row in rows:
+                if want is None or row[0] == want:
+                    print(row_text(row), end='')
+            return 0
+        item = args.item.replace('\r', ' ').replace('\n', ' ')
+        if not item.strip():
+            raise ValueError('item must be nonempty')
+        matches = [(index, row) for index, row in rows if row[0] == item]
+        if len(matches) > 1:
+            raise ValueError('duplicate item in score table')
+        index, row = matches[0] if matches else (end, [item] + [''] * 9)
+        if args.command == 'rework':
+            row[6] = str(int(row[6] or '0') + 1)
+        else:
+            for field, position in [('ask', 1), ('nod', 2), ('walkable', 3), ('walked', 4),
+                                    ('tokens', 7), ('status', 8), ('lesson', 9)]:
+                value = getattr(args, field)
+                if value is not None:
+                    row[position] = value
+        if row[1] and row[3]:
+            minutes = int((datetime.strptime(row[3], TIME_FORMAT) -
+                           datetime.strptime(row[1], TIME_FORMAT)).total_seconds() // 60)
+            if minutes < 0:
+                raise ValueError('Walkable must not precede Ask')
+            hours, remainder = divmod(minutes, 60)
+            row[5] = f'{hours} h {remainder:02} min' if hours else f'{minutes} min'
+        if end is None:
+            if lines and not lines[-1].endswith('\n'):
+                lines[-1] += '\n'
+            lines.extend(['\n', HEADER + '\n', SEPARATOR + '\n', row_text(row)])
+        elif matches:
+            lines[index] = row_text(row)
+        else:
+            if end and not lines[end - 1].endswith('\n'):
+                lines[end - 1] += '\n'
+            lines.insert(end, row_text(row))
+        # shortcut: single-writer log; add file locking before concurrent writers are supported.
+        # Replace atomically so a failed write cannot truncate the original log.
+        import os
+        import tempfile
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', newline='',
+                                             dir=args.log.parent, delete=False) as handle:
+                temporary = Path(handle.name)
+                handle.write(''.join(lines))
+                os.fchmod(handle.fileno(), args.log.stat().st_mode & 0o777)
+            os.replace(temporary, args.log)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        return 0
+    except (OSError, ValueError) as error:
+        print(f'build-kit-score-row: {error}', file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())
