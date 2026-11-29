@@ -8,7 +8,7 @@ Run each workflow by its absolute path under the plugin's `workflows/` folder, i
 | Design | `design.js` | For anything people will see: a demo story, demo data and a clickable mock for screens; for a page, the page rendered as its readers see it |
 | Build | `tag-team.js` | Plans, codes and reviews with a second company's model, until tests pass |
 | Verify | `verify.js` | Runs the full check once and writes a receipt line |
-| Debug | `debug.js` | Finds the root cause with proof and hands a pinned plan to Build; read-only |
+| Debug | `debug.js` | Finds the root cause with proof and returns a pinned plan (READY_TO_BUILD); builds through tag-team only with build:true, and never for a small fix |
 | Ship | `ship-rail` skill | The release procedure and `publish_gate.py` |
 | Learn | `build-kit-lessons`, `build-kit-score-row` | Records lessons and the score |
 

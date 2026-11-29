@@ -116,6 +116,8 @@ if (editMode) {
 phase('Check')
 const failureMessage = (stage, res) => (typeof res.output === 'string' && res.output.trim()) ? res.output : `${stage} failed (exit ${res.exitCode})`
 let lastFailure = ''
+let browserWalked = false
+let browserNote = ''
 for (let round = 0; round <= 2; round++) {
   const checked = await agent(`Run this exact Bash command once with timeout 550000 ms. Return its exit code as exitCode and its verbatim combined output as output:\nbuild-kit-mock-check ${q(mock)} ${q(story)}`,
     {label:`design:check:${round}`,phase:'Check',agentType: 'ajeg:runner', model:'haiku',schema:CHECK_SCHEMA})
@@ -128,6 +130,9 @@ for (let round = 0; round <= 2; round++) {
       {label:`design:check:walk:${round}`,phase:'Check',agentType:'ajeg:runner',model:'haiku',schema:CHECK_SCHEMA})
     if (!walked || !Number.isInteger(walked.exitCode)) throw new Error('Mock browser walk did not return an exit code')
     log(walked.output)
+    browserWalked = walked.exitCode === 0 && !/browser walk skipped/i.test(walked.output || '')
+    if (browserWalked) browserNote = ''
+    else if (walked.exitCode === 0) browserNote = 'The browser walk was skipped (' + ((walked.output || '').split('\n').find(l => /browser walk skipped/i.test(l)) || 'no reason given').trim() + '); only the static checks ran.'
     if (walked.exitCode !== 0) {
       failed = true
       failedOutput = failureMessage('mock browser walk', walked)
@@ -153,8 +158,10 @@ for (let round = 0; round <= 2; round++) {
     {label:`design:fix:${round+1}`,phase: editMode ? 'Edit' : 'Mock',model:'sonnet',schema:OK})
   if (!fixed?.ok) throw new Error('Mock fix did not complete')
 }
-const report = await agent(`Read ${JSON.stringify(story)} and ${JSON.stringify(mock)}. Resolve both paths to absolute paths. Return the mock as a file URL and story as an absolute path. Write sayBack as 3–5 plain lines describing the task, the clickable screens and the next walk. Describe the deterministic check as static and browser checking.`,
+const report = await agent(`Read ${JSON.stringify(story)} and ${JSON.stringify(mock)}. Resolve both paths to absolute paths. Return the mock as a file URL and story as an absolute path. Write sayBack as 3–5 plain lines describing the task, the clickable screens and the next walk. ${browserWalked ? 'Describe the deterministic check as static and browser checking.' : 'The browser walk was skipped. Say "static checks only, browser walk skipped" and never say "browser checked".'}`,
   {label:'design:report',phase:'Check',model:'sonnet',schema:{type:'object',required:['mock','story','sayBack'],properties:{mock:{type:'string'},story:{type:'string'},sayBack:{type:'string'}}}})
 if (!report?.mock?.startsWith('file:///') || !report?.story?.startsWith('/') || typeof report.sayBack !== 'string') throw new Error('Design report paths are invalid')
 log(FIRST)
-return {status:'MOCK_READY',mock:report.mock,story:report.story,demoData,sayBack:report.sayBack,next:FIRST,recordCost}
+// The check line is written by code, never by the model, and it leads the say-back.
+const checkLine = browserWalked ? 'Checks: the static checks and a real browser walk passed.' : 'Checks: static checks only. ' + browserNote
+return {status:'MOCK_READY',mock:report.mock,story:report.story,demoData,sayBack:checkLine + '\n\n' + report.sayBack,checkLine,browserChecked:browserWalked,...(browserWalked ? {} : {browserNote}),next:FIRST,recordCost}

@@ -8,7 +8,7 @@ export const meta = {
     { title: 'Plan', detail: 'sonnet drafts; the checker CLI cross-examines; revise until approved', model: 'sonnet' },
     { title: 'Code', detail: 'coder model implements the approved plan', model: 'sonnet' },
     { title: 'Review', detail: 'tests run deterministically + the checker CLI reviews the diff read-only' },
-    { title: 'Result', detail: 'verdict + diff handoff to the session ship rail (commit + deploy-on-green)' },
+    { title: 'Result', detail: 'verdict + diff handoff to the session ship rail (commit + your release steps)' },
   ],
 }
 
@@ -24,7 +24,7 @@ const shq = (value) => "'" + String(value).replaceAll("'", "'\\''") + "'"
 // Detached coders use the same wall and idle limits. An idle period cannot
 // exceed the wall limit, so the supervisor only needs one deadline.
 const EXTERNAL_CODERS = {
-  codex: { timeout: 3300, idle: 3300, command: 'exec codex exec -m gpt-6.1-sol -s workspace-write - < "$1"' },
+  codex: { timeout: 3300, idle: 3300, command: 'exec codex exec -c model_reasoning_effort=medium -s workspace-write - < "$1"' },
   grok: { timeout: 3300, idle: 3300, command: 'exec grok -p "$(cat "$1")" --cwd "$PWD"' },
   agy: { timeout: 3300, idle: 3300, command: 'exec agy -p="$(cat "$1")"' },
 }
@@ -38,7 +38,7 @@ const quickTestCmd = cfg.quickTestCmd || null
 const maxCycles = Number.isInteger(cfg.maxCycles) ? cfg.maxCycles : 2
 const maxPlanRounds = Number.isInteger(cfg.maxPlanRounds) ? cfg.maxPlanRounds : 3
 const allowTestEdits = cfg.allowTestEdits === true
-// PINNED-PLAN MODE: a pre-arbitrated plan (from the plan-arbiter skill, or a handoff spec that
+// PINNED-PLAN MODE: a pre-arbitrated plan (from a prior arbitration step, or a handoff spec that
 // already resolved the approach) — passing it skips the draft + cross-examine loop, which
 // otherwise re-contends an already-decided plan (that double-halted a Jul-5 build). Object =
 // used as-is; string = wrapped into a minimal plan around the existing test suite.
@@ -50,15 +50,15 @@ const pinnedPlan = cfg.pinnedPlan || cfg.plan || null
 const CHECKER_PRESETS = {
   // every checker runs under run-bounded (stdin closed, 570-second cap) — the
   // agent-bounded-gate hook refuses a bare call (29 Sep: a codex exec hung 20 min on stdin).
-  codex: 'run-bounded --timeout 570 --idle 240 -- codex exec -s read-only -C "{repo}" --ephemeral "{prompt}"',
+  // Effort per role, never a model id (ids differ per account): checking a plan is judgment (high), a diff review or a build is medium.
+  codex: 'run-bounded --timeout 570 --idle 240 -- codex exec -c model_reasoning_effort=high -s read-only -C "{repo}" --ephemeral "{prompt}"',
   // grok is a full agentic CLI: --cwd gives it the repo. NOTE the prompt is -p's VALUE, so it comes first.
   // ⚠️ `--permission-mode plan` REMOVED 2026-09-09. It was added to keep grok read-only and it does —
   // by hanging FOREVER: plan mode wants someone to approve tool calls and headless has nobody, so the
   // run sat 7+ minutes on ~3s of CPU and had to be killed. That took the whole reviewer tier to zero
-  // on the antechamber sweeper run (codex was down on a model-version error, agy on headless MCP
-  // auto-deny), which silently revokes deploy-on-green — see memory
-  // `reviewer-tier-down-blocks-deploy-on-green`. Plain `grok -p` answers fine and was the workaround
-  // that actually produced that night's review. Read-onlyness is enforced by the prompt and by the
+  // on an earlier run (codex was down on a model-version error, agy on headless MCP
+  // auto-deny), which silently revokes the release gate. Plain `grok -p` answers fine and was the
+  // workaround that actually produced that night's review. Read-onlyness is enforced by the prompt and by the
   // fact that we never accept a checker's edits, not by a flag that deadlocks.
   grok: 'run-bounded --timeout 570 --idle 560 -- grok -p "{prompt}" --cwd "{repo}"',
   gemini: 'cd "{repo}" && run-bounded --timeout 570 --idle 570 -- gemini --sandbox -p "{prompt}"',
@@ -67,7 +67,7 @@ const CHECKER_PRESETS = {
 // FAILOVER CHAIN. One provider's outage must not take the reviewer tier to zero — on 3 Sep it did,
 // and the run still returned GREEN. `checker` may be a name or an ordered array; the wrapper tries
 // them in order and reports which one actually produced a review.
-const requested = cfg.checker || ['codex', 'agy']  // grok out of the default (6 Nov): its CLI read local session transcripts while reviewing
+const requested = cfg.checker || (cfg.checkerCmd ? ['custom'] : ['codex', 'agy'])  // grok out of the default (6 Nov): its CLI read local session transcripts while reviewing
 const checkerChain = (Array.isArray(requested) ? requested : [requested]).filter(Boolean)
 const badChecker = checkerChain.find((c) => c !== 'custom' && !CHECKER_PRESETS[c])
 if (badChecker) {
@@ -78,13 +78,24 @@ if (checkerChain.includes('custom') && !cfg.checkerCmd) {
   log('checker:"custom" needs checkerCmd containing {repo} and {prompt}.')
   return { error: 'bad-checker' }
 }
-const templateFor = (name) => (name === 'custom' ? cfg.checkerCmd : (cfg.checkerCmd || CHECKER_PRESETS[name]))
+const templateFor = (name) => (name === 'custom' ? cfg.checkerCmd : CHECKER_PRESETS[name])
 // Every command in the chain, rendered — the wrapper runs them in order until one really reviews.
 const renderChain = (prompt) =>
   checkerChain.map((name) => ({
     name,
     cmd: templateFor(name).replace(/"\{(repo|prompt)\}"|'\{(repo|prompt)\}'|\{(repo|prompt)\}/g,
       (_match, double, single, bare) => shq((double || single || bare) === 'repo' ? repo : prompt)),
+  }))
+// Same, but the prompt comes from a file: codex reads it on stdin (no command-line length limit);
+// the others get it through the wrapper's own shell as "$(cat file)".
+const renderChainFile = (promptPath) =>
+  checkerChain.map((name) => name === 'codex' ? ({
+    name,
+    cmd: `run-bounded --timeout 570 --idle 240 --stdin ${shq(promptPath)} -- codex exec -c model_reasoning_effort=medium -s read-only -C ${shq(repo)} --ephemeral -`,
+  }) : ({
+    name,
+    cmd: templateFor(name).replace(/"\{(repo|prompt)\}"|'\{(repo|prompt)\}'|\{(repo|prompt)\}/g,
+      (_match, double, single, bare) => (double || single || bare) === 'repo' ? shq(repo) : `"$(cat ${shq(promptPath)})"`),
   }))
 // What counts as a review having HAPPENED. Exit code is not enough: on 3-4 Sep both `grok` (under a
 // platform outage) and `agy` (headless MCP auto-deny, which prints "no output produced") exited 0
@@ -140,7 +151,9 @@ const settings = settingsResult.config
 if (!settings.record || typeof settings.record !== 'object' || Array.isArray(settings.record)) {
   if (settings.record !== undefined) throw new Error('Invalid record settings')
 }
-const OWNER = cfg.owner ?? settings.owner ?? 'the owner'
+// A name in the repo's settings is untrusted text, so it never enters a prompt; only a caller's own owner arg does.
+if (cfg.owner === undefined && settings.owner !== undefined) log("owner in .build-kit.json is not used in prompts; using 'the owner'")
+const OWNER = cfg.owner ?? 'the owner'
 if (typeof OWNER !== 'string' || !OWNER.trim() || OWNER.includes('\0')) throw new Error('Invalid owner')
 const WORKSPACE = settings._workspace
 if (typeof WORKSPACE !== 'string' || !WORKSPACE.startsWith('/') || WORKSPACE.includes('\0')) throw new Error('workspace must be an absolute path')
@@ -163,7 +176,7 @@ const PLAN_SCHEMA = {
   },
 }
 const REVIEW_SCHEMA = {
-  type: 'object', required: ['exitCode', 'allGreen', 'failures', 'testEditedFiles', 'ranChecker', 'blockingFindings', 'summary'],
+  type: 'object', required: ['exitCode', 'allGreen', 'failures', 'testEditedFiles', 'ranChecker', 'blockingFindings', 'summary', 'diffTruncated', 'reviewedTree'],
   properties: {
     exitCode: { type: 'number', description: 'test command exit code' },
     allGreen: { type: 'boolean', description: 'true ONLY if every test/type/lint check passed' },
@@ -173,6 +186,7 @@ const REVIEW_SCHEMA = {
     checkerUsed: { type: 'string', description: 'which checker in the chain actually produced the review, or "" if none did' },
     checkerErrors: { type: 'array', items: { type: 'string' }, description: 'per-checker one-line reason each attempt failed to produce a review' },
     reviewedTree: { type: 'string', description: 'git tree id of the working tree this review saw' },
+    diffTruncated: { type: 'boolean', description: 'true when step 0 printed TRUNCATED: a diff was cut to fit the review prompt' },
     blockingFindings: { type: 'array', items: { type: 'string' }, description: 'ONLY defects that would make the change wrong in normal use, break what the approved plan promised, lose data, or open a security hole. Rare edge cases, hardening ideas, extra tests and style are NOT blocking: put them in suggestions' },
     suggestions: { type: 'array', items: { type: 'string' }, description: 'non-blocking review notes' },
     summary: { type: 'string', description: '<=3 sentences the coder can act on; never suggest weakening/deleting tests' },
@@ -186,6 +200,8 @@ const SETUP_SCHEMA = {
     branch: { type: 'string' },
     dirty: { type: 'boolean' },
     baseTree: { type: 'string', description: 'git tree sha of the WORKING TREE as found (incl. other sessions\' uncommitted work), from the snapshot command' },
+    commonDir: { type: 'string', description: 'absolute path printed by git rev-parse --path-format=absolute --git-common-dir' },
+    reviewDir: { type: 'string', description: 'absolute path printed by the review-folder command (inside the git common dir, ends in tag-team-review.XXXXXXXX)' },
     testCmd: { type: 'string', description: 'detected/confirmed test command' },
   },
 }
@@ -216,6 +232,8 @@ const FIRST = `FIRST: record this run's cost: ${recordCost}`
 const withFirst = (r) => { log(FIRST); return r }
 const SNAP = `(T=$(mktemp) || exit 1; trap 'rm -f "$T"' EXIT; index=$(git -C ${shq(repo)} rev-parse --absolute-git-dir) && if [ -f "$index/index" ]; then cp "$index/index" "$T"; else rm -f "$T" && GIT_INDEX_FILE="$T" git -C ${shq(repo)} read-tree HEAD; fi && GIT_INDEX_FILE="$T" git -C ${shq(repo)} add -A >/dev/null && GIT_INDEX_FILE="$T" git -C ${shq(repo)} write-tree)`
 
+const REVIEW_DIR_CMD = `common=$(git -C ${shq(repo)} rev-parse --path-format=absolute --git-common-dir) && find "\${common:?}" -maxdepth 1 -type d -name 'tag-team-review.*' -mtime +1 -exec rm -rf -- {} + ; umask 077 && mktemp -d "$common/tag-team-review.XXXXXXXX"`
+
 // ---- Setup ----
 phase('Setup')
 const setup = await agent(
@@ -226,7 +244,9 @@ const setup = await agent(
   `4. \`git -C ${shq(repo)} status --short -uall\` -> dirty = non-empty\n` +
   `5. Test command: ${testCmd ? `use exactly: ${testCmd}` : 'if package.json has a "test" script use "npm test", else report the most likely test command'} -> testCmd\n` +
   `6. Snapshot the working tree as found, run EXACTLY: ${SNAP} -> baseTree (a 40-char sha; it uses a throwaway index, so nothing in the repo changes)\n` +
-  `Modify nothing.`,
+  `7. \`git -C ${shq(repo)} rev-parse --path-format=absolute --git-common-dir\` -> commonDir\n` +
+  `8. Remove stale review folders and create the private review folder, run EXACTLY: ${REVIEW_DIR_CMD} -> reviewDir (the printed absolute path; empty on failure)\n` +
+  `Modify nothing else.`,
   { label: 'baseline', phase: 'Setup', agentType: 'ajeg:runner', model: 'sonnet', schema: SETUP_SCHEMA }
 )
 if (!setup || !setup.isRepo) {
@@ -239,11 +259,22 @@ if (![setup.baseTree, baseHead].every((sha) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
   return withFirst({ status: 'ABORT_NO_BASE_TREE', repo, guidance: FIRST, recordCost })
 }
 const baseTree = setup.baseTree
+// The reviewer's sandbox is read-only (no mktemp, no temp index), so it gets the change as a file, written
+// by the wrapper into this private folder inside the git common dir.
+const reviewName = typeof setup.reviewDir === 'string' ? setup.reviewDir.split('/').pop() : ''
+if (typeof setup.commonDir !== 'string' || !setup.commonDir.startsWith('/') || setup.commonDir.includes('\n') ||
+    !/^tag-team-review\.[A-Za-z0-9]{8}$/.test(reviewName) || setup.reviewDir !== setup.commonDir + '/' + reviewName) {
+  return withFirst({ status: 'ABORT_NO_REVIEW_DIR', repo, guidance: FIRST, recordCost })
+}
+const reviewDir = setup.reviewDir
 const CODER_DIFF = `current=$( ${SNAP} ) && git -C ${shq(repo)} diff ${baseTree} "$current"`
 const effectiveTestCmd = testCmd || setup.testCmd || 'npm test'
 // Fast tests in the rounds, the full suite once before GREEN (same command = nothing extra to run).
 const useQuick = !!quickTestCmd && quickTestCmd !== effectiveTestCmd
 const reviewTestCmd = useQuick ? quickTestCmd : effectiveTestCmd
+// One test-file rule, shared by the planner, the coder, the up-front plan check and the guard.
+const TEST_PATH_RE = /(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.[jt]sx?$|_test\.(py|go)$|(^|\/)test_[^/]*\.py$/
+const TEST_RULE = allowTestEdits ? 'Adding, changing or removing tests is in scope.' : 'No test file may be added, changed, deleted or renamed: new behaviour is checked by the existing suite.'
 // How a coder or runner waits for tests (a PID can only be waited on by the shell that launched it).
 const WAIT_RULE = 'HOW TO RUN TESTS: run the test command in the foreground and read its exit code directly; if your shell tool has a timeout setting, set it explicitly to the largest value allowed. Never poll for a run with `pgrep -f <pattern>`, `ps | grep`, or any pattern that can match your own waiting command (it matches itself and only ends on timeout). If a run must go to the background, start it and wait for it inside ONE shell invocation, e.g. `cmd & pid=$!; wait $pid` (end the invocation with the wait so its exit status is the exit status of the test run), because a PID can only be waited on by the shell that launched it and a second call cannot read its exit status; or write the exit code to a file and read that file afterwards.'
 log(`baseline ${baseHead.slice(0, 12)} on ${setup.branch || '(detached)'}${setup.dirty ? ' [dirty]' : ''} · test: ${effectiveTestCmd}${useQuick ? ` · rounds: ${reviewTestCmd}` : ''}`)
@@ -267,8 +298,8 @@ if (pinnedPlan) {
   log('pinned-plan mode — plan pre-arbitrated; skipping draft + contention gate')
 } else {
 plan = await agent(
-  `You are the PLANNER (judgment tier). Read the relevant parts of repo "${repo}" (read-only) and produce an implementation plan for this task. Steps must be concrete enough for a DIFFERENT model to execute without judgment calls. Respect the repo's existing conventions. ${allowTestEdits ? 'Adding/adjusting tests is in scope.' : 'Do NOT plan any modification of existing test files; new behavior is verified by the existing suite or clearly-additive new tests listed in testPlan.'}\n\nTASK: ${task}`,
-  { label: 'plan:draft', phase: 'Plan', model: 'sonnet', schema: PLAN_SCHEMA }
+  `You are the PLANNER (judgment tier). Read the relevant parts of repo "${repo}" (read-only) and produce an implementation plan for this task. Steps must be concrete enough for a DIFFERENT model to execute without judgment calls. Respect the repo's existing conventions. First read this repo's own CLAUDE.md and AGENTS.md if they exist, and follow them. ${TEST_RULE}\n\nTASK: ${task}`,
+  { label: 'plan:draft', phase: 'Plan', agentType: 'ajeg:planner', model: 'sonnet', schema: PLAN_SCHEMA }
 )
 if (!plan) return withFirst({ status: 'ABORT_PLAN_FAILED', guidance: FIRST, recordCost })
 
@@ -292,7 +323,7 @@ for (let round = 1; round <= maxPlanRounds; round++) {
   plan = await agent(
     `You are the PLANNER revising your plan after an independent cross-examination (by a different model) against the real repo "${repo}". Address every blocking issue (verify each against the code yourself — the checker can be wrong, but you must refute with evidence, not preference). Keep what was right.\n\nORIGINAL PLAN: ${JSON.stringify(plan)}\n\nBLOCKING ISSUES: ${JSON.stringify(lastCheck.blockingIssues)}\nSUGGESTIONS: ${JSON.stringify(lastCheck.suggestions || [])}\n\nTASK: ${task}\n\n` +
     `For EACH blocking issue return one entry in rulings: ruling 'confirmed' = you checked the code and it is a real problem, now folded into your revised plan (evidence = file:line); 'already-covered' = an existing plan step already handles it (evidence = which step); 'refuted' = wrong, with evidence from the code. Set repeatOfRefuted=true only when the issue restates one of these issues you already refuted in an earlier round: ${JSON.stringify(refutedSoFar)}. Return the full revised plan plus rulings.`,
-    { label: `plan:revise r${round}`, phase: 'Plan', model: 'sonnet', schema: PLAN_SCHEMA }
+    { label: `plan:revise r${round}`, phase: 'Plan', agentType: 'ajeg:planner', model: 'sonnet', schema: PLAN_SCHEMA }
   )
   if (!plan) return withFirst({ status: 'ABORT_PLAN_FAILED', guidance: FIRST, recordCost })
   const rulings = Array.isArray(plan.rulings) ? plan.rulings : []
@@ -319,6 +350,11 @@ if (!planApproved) {
     return withFirst({ status: 'HALT_PLAN_CONTENTION', plan, blockingIssues: lastCheck.blockingIssues, haltReason: haltReason || 'new-issues-at-last-round', rulings: plan.rulings || [], guidance: FIRST + '\n' + PLAN_CONTENTION_GUIDANCE, recordCost })
   }
 }
+}
+
+if (!allowTestEdits) {
+  const planTestFiles = (Array.isArray(plan.files) ? plan.files : []).filter((f) => TEST_PATH_RE.test(String(f)))
+  if (planTestFiles.length) return withFirst({ status: 'HALT_PLAN_NEEDS_TEST_EDITS', plan, testFiles: planTestFiles, guidance: FIRST + '\nThe plan changes test files but allowTestEdits is off. Re-run with allowTestEdits:true if the tests are meant to change, or drop them from the plan.', recordCost })
 }
 
 const coderSupervisor = String.raw`
@@ -399,10 +435,10 @@ async function runOutsideCoder(cycle, brief) {
       `1. Run this Bash command verbatim to create the private run directory (runDir):\n${prepareCmd}\n` +
       `   Save the printed path as runDir and its final segment (tag-team.XXXXXXXX) as runName. On failure, return {ok:false, runDir:""}.\n` +
       `2. Use the Write tool to save <runDir>/brief.md and <runDir>/supervisor.py verbatim. Each key in FILES_JSON below is a filename inside <runDir>, and its value is the exact file content.\n` +
-      `   If either write fails, run: common=$(git -C ${shq(repo)} rev-parse --path-format=absolute --git-common-dir) && rm -rf -- "$common/<runName>" and return {ok:false, runDir:""}.\n` +
+      `   If either write fails, run: common=$(git -C ${shq(repo)} rev-parse --path-format=absolute --git-common-dir) && rm -rf -- "\${common:?}/<runName>" and return {ok:false, runDir:""}.\n` +
       `3. Run this Bash command exactly once (replacing <runName> with the tag-team.XXXXXXXX name from step 1) to start the supervisor:\n` +
       `(cd ${shq(repo)} && umask 077 && d=$(git rev-parse --path-format=absolute --git-common-dir)/<runName> && build-kit-detach start "$d" --log coder.log -- python3 "$d/supervisor.py")\n` +
-      `   If launch fails, run: common=$(git -C ${shq(repo)} rev-parse --path-format=absolute --git-common-dir) && rm -rf -- "$common/<runName>" and return {ok:false, runDir:""}.\n` +
+      `   If launch fails, run: common=$(git -C ${shq(repo)} rev-parse --path-format=absolute --git-common-dir) && rm -rf -- "\${common:?}/<runName>" and return {ok:false, runDir:""}.\n` +
       `4. Return {ok:true, runDir:"<runDir>"}.\n` +
       `FILES_JSON:\n` +
       JSON.stringify({ 'brief.md': brief, 'supervisor.py': coderSupervisor }),
@@ -481,16 +517,16 @@ const planPromise = JSON.stringify(plan)
 for (let cycle = 1; cycle <= maxCycles; cycle++) {
   phase('Code')
   const coderBrief =
-    `You are the CODER implementing an approved, cross-checked plan in repo "${repo}". ` +
+    `You are the CODER implementing an approved, cross-checked plan in repo "${repo}". First read this repo's own CLAUDE.md and AGENTS.md if they exist, and follow them. ` +
     (cycle === 1
       ? `Implement it faithfully; where reality contradicts the plan, deviate minimally and record it in deviations.`
       : `A read-only reviewer reported problems. Fix the SOURCE code to resolve them:\n${feedback}` +
         `\nYou are not starting from zero: the work so far is already in the repo. ${lastReviewedTree ? `See it with: git -C ${shq(repo)} diff ${baseTree} ${lastReviewedTree} | head -c 40000 (cut at about 40 KB; if the output ends abruptly the diff was cut, so use --stat or read the changed files).` : `See which files changed with: ${CODER_DIFF} --name-only (then read them; this also counts new and staged files and leaves out edits that were there before you started).`} Start from the files named in the findings and that diff; you may also read what is needed to diagnose the reported failures (the failing tests and the code they call), but edit only what the findings and failures call for, and do not re-read or re-plan the rest of the project.`) +
-    `\nWork by the lazy-librarian skill (when installed), steps 2 to 9: read before touching, place code by concept, take the build ladder (reuse first), keep the always-keep list, leave one small test where logic branches, mark shortcuts, and put its Step 9 report in your summary.` +
+    `\nWork by the lazy-librarian skill (when installed), steps 2 to 9: read before touching, place code by concept, take the build ladder (reuse first), keep the always-keep list${allowTestEdits ? ', leave one small test where logic branches' : ''}, mark shortcuts, and put its Step 9 report in your summary.` +
     `\nTouch only what the task needs: do not improve, reformat or refactor nearby code or comments; remove only what your own change made unused; every changed line traces to the task (idea from multica-ai/andrej-karpathy-skills).` +
     `\nLeave ${OWNER}'s computer as you found it: when you start Docker or any app or server, remove the images, containers and processes you made and quit the app before you finish.` +
     `\n${WAIT_RULE} ${useQuick ? `During this round run ONLY the quick tests, \`${quickTestCmd}\`; never run the full suite \`${effectiveTestCmd}\`: the workflow runs it once itself before GREEN.` : `Run only the test command \`${effectiveTestCmd}\`, and only the tests that touch your change when the repo lets you pick them.`}` +
-    `\n${allowTestEdits ? '' : 'HARD RULE: do NOT create, modify, weaken, or delete any test files. '}Never commit.\n\nPLAN: ${JSON.stringify(plan)}\n\nTASK: ${task}`
+    `\n${TEST_RULE} Never commit.\n\nPLAN: ${JSON.stringify(plan)}\n\nTASK: ${task}`
   if (externalCoder) {
     const completion = await runOutsideCoder(cycle, coderBrief)
     if (completion?.exitCode !== 0 || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(completion.tree)) {
@@ -503,24 +539,34 @@ for (let cycle = 1; cycle <= maxCycles; cycle++) {
     }
     log(`cycle ${cycle} · outside coder exited 0 with changes against the base tree`)
   } else {
-    const code = await agent(coderBrief, { label: `code:c${cycle}`, phase: 'Code', model: coderModel, schema: CODE_SCHEMA })
+    const code = await agent(coderBrief, { label: `code:c${cycle}`, phase: 'Code', agentType: 'ajeg:coder', model: coderModel, schema: CODE_SCHEMA })
     log(`cycle ${cycle} · code: ${code ? code.summary : '(coder returned null)'}`)
   }
 
   phase('Review')
+  const reviewFile = `${reviewDir}/review-c${cycle}.diff`
+  const fixesFile = `${reviewDir}/fixes-c${cycle}.diff`
+  const changedFile = `${reviewDir}/changed-c${cycle}.txt`
+  const promptFile = `${reviewDir}/prompt-c${cycle}.md`
   const laterRound = reviewedOnce
-    ? ` THIS IS ROUND ${cycle}, not the first review. The previous round's blocking findings were: ${JSON.stringify(prevBlocking)}.${lastReviewedTree ? ` The fixes made since that review are the output of: current=$( ${SNAP} ) && git -C ${shq(repo)} diff ${lastReviewedTree} "$current" — review those fixes; the full session diff above is context only.` : ''} Review whether each is fixed and whether the fixes broke anything. A NEW security problem (login or access control, who can see whose data, secrets, money, injection, data leaving the machine) is ALWAYS blocking. Any other NEW defect the fixes caused is blocking if it meets any of the four real-use criteria (wrong in normal use, breaks what the approved plan promised, loses data, opens a security hole; the approved plan: ${planPromise}); rare edge cases, hardening ideas, extra tests and style go to suggestions, each prefixed "noted:".`
+    ? ` THIS IS ROUND ${cycle}, not the first review. The previous round's blocking findings were: ${JSON.stringify(prevBlocking)}.${lastReviewedTree ? ` The fixes made since that review are included below — review those fixes; the full session diff is context only.` : ''} Review whether each is fixed and whether the fixes broke anything. A NEW security problem (login or access control, who can see whose data, secrets, money, injection, data leaving the machine) is ALWAYS blocking. Any other NEW defect the fixes caused is blocking if it meets any of the four real-use criteria (wrong in normal use, breaks what the approved plan promised, loses data, opens a security hole; the approved plan: ${planPromise}); rare edge cases, hardening ideas, extra tests and style go to suggestions, each prefixed "noted:".`
     : ''
-  const reviewChain = renderChain(
-    `PEER REVIEWER. Review ONLY this session's changes — the output of: ${CODER_DIFF} — for REAL defects only (other uncommitted work in the repo belongs to other sessions and is out of scope). blockingFindings are ONLY defects that would make the change wrong in normal use, break what the approved plan promised, lose data, or open a security hole. Rare edge cases nobody will hit in normal use, hardening ideas, extra tests and style go to suggestions (noted, not built), never to blockingFindings. An unasked tidy-up, refactor or reformat of nearby code, and style nits, are suggestions, never blockers. Never suggest weakening or deleting tests.${laterRound}`
-  )
+  const reviewInstr =
+    // Caps keep the whole prompt under Linux's 128 KiB limit for one argument (it is passed as "$(cat file)").
+    `PEER REVIEWER. Review ONLY this session's changes: the unified diff included below in this prompt (you do not need to run anything to see it; you may read other repo files for context if your sandbox allows; if a line says the diff was truncated, say in your answer that only part of the change was reviewed) — for REAL defects only (other uncommitted work in the repo belongs to other sessions and is out of scope). blockingFindings are ONLY defects that would make the change wrong in normal use, break what the approved plan promised, lose data, or open a security hole. Rare edge cases nobody will hit in normal use, hardening ideas, extra tests and style go to suggestions (noted, not built), never to blockingFindings. An unasked tidy-up, refactor or reformat of nearby code, and style nits, are suggestions, never blockers. Never suggest weakening or deleting tests.${laterRound}`
+  const reviewChain = renderChainFile(promptFile)
+  const part = (marker, file, cap) =>
+    `printf '\n%s\n' ${shq(marker)} && head -c ${cap} ${shq(file)} && if [ "$(wc -c < ${shq(file)})" -gt ${cap} ]; then printf '\n[diff truncated at %s bytes; the full diff is in %s]\n' ${cap} ${shq(file)}; fi`
+  const writePromptCmd = `{ printf '%s\\n' ${shq(reviewInstr)} && ${part('=== THE CHANGE (unified diff of this session\'s work) ===', reviewFile, 90000)}${lastReviewedTree ? ` && ${part('=== THE FIXES SINCE THE LAST REVIEW ===', fixesFile, 25000)}` : ''}; } > ${shq(promptFile)}`
+  const writeDiffCmd = `current=$( ${SNAP} ) && git -C ${shq(repo)} diff ${baseTree} "$current" > ${shq(reviewFile)} && git -C ${shq(repo)} diff --name-only --no-renames ${baseTree} "$current" > ${shq(changedFile)} && ${lastReviewedTree ? `git -C ${shq(repo)} diff ${lastReviewedTree} "$current" > ${shq(fixesFile)} && ` : ''}${writePromptCmd} && echo "$current" && { if [ "$(wc -c < ${shq(reviewFile)})" -gt 90000 ]${lastReviewedTree ? ` || [ "$(wc -c < ${shq(fixesFile)})" -gt 25000 ]` : ''}; then echo TRUNCATED; fi; }`
   rounds.push({ cycle, testCmd: reviewTestCmd })
   const review = await agent(
     `You are a READ-ONLY review wrapper. You did NOT write this code. Repo: "${repo}". Modify nothing. Do all of:\n` +
-    `0. FIRST, before anything else, run this exact command once and put its single output line (a git tree id) in reviewedTree, so it names exactly what the steps below test and review: ${SNAP}\n` +
-    `1. Changed test files, run this exact command on its own line:\n${CODER_DIFF} --name-only\nList paths matching test patterns (/test/ /tests/ /__tests__/ /spec/, .test/.spec.[jt]sx, _test.py/.go, test_*.py) -> testEditedFiles.\n` +
+    `0. FIRST, before anything else, run this ONE exact command once. It takes the snapshot once, writes the diff file(s) from that same snapshot, and prints the tree id on line 1, then a second line TRUNCATED only when a diff was longer than the prompt holds; put line 1 in reviewedTree and set diffTruncated=true only if the TRUNCATED line was printed: ${writeDiffCmd}\n` +
+    `   If the command fails or ${reviewFile}, ${changedFile} or ${promptFile} is missing: set ranChecker=false, checkerUsed="", blockingFindings=[], put "review diff not written" in checkerErrors, do NOT run any reviewer in step 3, and still do steps 1, 2 and 4.\n` +
+    `1. Changed test files, run this exact command on its own line:\ncat ${shq(changedFile)}\nList paths matching test patterns (/test/ /tests/ /__tests__/ /spec/, .test/.spec.[jt]sx, _test.py/.go, test_*.py) -> testEditedFiles.\n` +
     `2. Run \`${reviewTestCmd}\` (cwd "${repo}") -> exitCode; allGreen = exit 0 and no failing tests; failures = stable failing-test ids, consistent across cycles. ${WAIT_RULE}\n` +
-    `3. Second-model peer review. Run these IN ORDER, one Bash call each, with the Bash tool's timeout parameter set to 600000 (10 minutes, its maximum; the default 2 minutes kills the CLI mid-run before run-bounded can report), stopping at the first that actually produces a review:\n${chainCall(reviewChain)}\n` +
+    `3. Second-model peer review. Run these IN ORDER, one Bash call each, with the Bash tool's timeout parameter set to 600000 (10 minutes, its maximum; the default 2 minutes kills the CLI mid-run before run-bounded can report), stopping at the first that actually produces a review. Each command in this list runs at most once in this review (one attempt per provider, no retries):\n${chainCall(reviewChain)}\n` +
     `   ${RAN_RULE}\n` +
     `   Relay the successful checker's real defects -> blockingFindings, the rest -> suggestions, and set checkerUsed to its name. Put a one-line reason per failed attempt in checkerErrors.\n` +
     `   If NONE produced a review: ranChecker=false, checkerUsed="", blockingFindings=[] — and say so plainly in summary. NEVER report "no findings" when the truth is "nobody looked".\n` +
@@ -528,6 +574,8 @@ for (let cycle = 1; cycle <= maxCycles; cycle++) {
     { label: `review:c${cycle}`, phase: 'Review', agentType: 'ajeg:runner', model: 'sonnet', schema: REVIEW_SCHEMA }
   )
   if (!review) { result = { status: 'ABORT_REVIEW_FAILED', cycle }; break }
+  // No diff file or changed-file list: nothing was reviewed and the test-edit guard has nothing to check. Stop honestly.
+  if ((review.checkerErrors || []).some((e) => /review diff not written/i.test(e))) { result = { status: 'ABORT_REVIEW_DIFF_MISSING', cycle, report: review }; break }
   log(`cycle ${cycle} · review: exit=${review.exitCode} green=${review.allGreen} failing=${review.failures.length} blocking=${review.blockingFindings.length} testEdits=${review.testEditedFiles.length}${review.ranChecker ? ` · reviewed by ${review.checkerUsed || '?'}` : ' · ⚠ NO REVIEWER RAN'}`)
 
   if (review.ranChecker) {
@@ -550,12 +598,15 @@ for (let cycle = 1; cycle <= maxCycles; cycle++) {
   // DONE — tests green AND no blocking review findings AND somebody actually reviewed.
   // `ranChecker` was collected here since day one and never consulted: on 3 Sep a run returned GREEN
   // with blockingFindings:[] while ranChecker:false, i.e. NOBODY LOOKED rendered as NOTHING FOUND,
-  // on access-control code in a law firm's billing system. An empty review is UNAVAILABLE, not CLEAN.
+  // on access-control code. An empty review is UNAVAILABLE, not CLEAN.
   if (review.allGreen && !review.blockingFindings.length) {
     if (useQuick) {
       // The rounds ran the fast tests only: the full suite runs once, here, before anything reads GREEN.
       const fin = await agent(
-        `Run \`${effectiveTestCmd}\` (cwd "${repo}") once. Modify nothing. exitCode = its exit code; failures = stable failing-test ids; summary = what failed. ${WAIT_RULE}`,
+        `Run the full suite \`${effectiveTestCmd}\` (cwd "${repo}") once. Modify nothing in the repo. It can take longer than the shell's 10-minute limit, so run it detached and wait in rounds.\n` +
+        `Start (one Bash call): common=$(git -C ${shq(repo)} rev-parse --path-format=absolute --git-common-dir) && d="$common/${reviewName}/final-c${cycle}" && mkdir -m 700 "$d" && build-kit-detach start "$d" --log tests.log -- /bin/sh -c ${shq(`cd ${shq(repo)} && ${effectiveTestCmd}`)}\n` +
+        `Wait (one Bash call, timeout 600000, repeat while it prints running, at most 12 times; each call starts with the same d= line as Start, because every Bash call is a fresh shell): d="$(git -C ${shq(repo)} rev-parse --path-format=absolute --git-common-dir)/${reviewName}/final-c${cycle}"; for i in $(seq 1 54); do s=$(build-kit-detach status "$d"); case "$s" in running) sleep 10;; *) echo "$s"; break;; esac; done; if [ "$s" = running ]; then echo running; fi\n` +
+        `exitCode = the number after "done" in the status line; failures = stable failing-test ids and summary = what failed, from \`d="$(git -C ${shq(repo)} rev-parse --path-format=absolute --git-common-dir)/${reviewName}/final-c${cycle}"; tail -80 "$d/tests.log"\`. If it still prints running after the last round: run \`d="$(git -C ${shq(repo)} rev-parse --path-format=absolute --git-common-dir)/${reviewName}/final-c${cycle}"; build-kit-detach stop "$d"\`, exitCode = -1, summary 'full suite still running after the wait limit'.`,
         { label: 'final-tests', phase: 'Review', agentType: 'ajeg:runner', model: 'haiku', schema: FINAL_SCHEMA }
       )
       fullSuiteRan = true
@@ -597,7 +648,8 @@ const verify = await agent(
   `2. \`git -C ${shq(repo)} log --oneline ${baseHead}..HEAD\` -> smuggledCommits (should be empty)\n` +
   `3. Run this exact command and return its output as diffStat:\n${CODER_DIFF} --stat\n` +
   (externalCoder && result?.status === 'GREEN' ? `4. Run exactly this snapshot command and return its hash as tree (empty on error):\n${SNAP}\n` : '') +
-  `Modify nothing.`,
+  `5. Remove the private review folder, run exactly: common=$(git -C ${shq(repo)} rev-parse --path-format=absolute --git-common-dir) && rm -rf -- "\${common:?}/"${shq(reviewName)}\n` +
+  `Modify nothing else.`,
   { label: 'verify', phase: 'Result', agentType: 'ajeg:runner', model: 'sonnet', schema: {
       type: 'object', required: ['headMoved', 'diffStat', ...(externalCoder && result?.status === 'GREEN' ? ['tree'] : [])],
       properties: {
@@ -618,6 +670,11 @@ const rpt = result && result.report ? result.report : null
 const degraded = []
 if (planUnchecked) degraded.push(`PLAN NOT CROSS-EXAMINED — no reviewer in [${checkerChain.join(', ')}] ran${lastCheck && lastCheck.checkerErrors ? `: ${lastCheck.checkerErrors.join(' | ')}` : ''}`)
 if (rpt && !rpt.ranChecker) degraded.push(`DIFF NOT PEER-REVIEWED — no reviewer in [${checkerChain.join(', ')}] ran${rpt.checkerErrors ? `: ${rpt.checkerErrors.join(' | ')}` : ''}`)
+
+if (rpt && rpt.diffTruncated !== false  /* missing counts as cut, never as complete */) {
+  degraded.push(`DIFF ONLY PARTLY REVIEWED — the change was larger than the review prompt holds. ${/^[0-9a-f]{40,64}$/.test(rpt?.reviewedTree || '') ? `The exact reviewed change, pinned so later edits cannot hide it: git -C ${shq(repo)} diff ${baseTree} ${rpt.reviewedTree}` : 'The review did not report which snapshot it saw, so the cut part cannot be shown reliably: re-run the review.'}`)
+  if (result && result.status === 'GREEN') result.status = 'TESTS_GREEN_PARTIAL_REVIEW'
+}
 
 const verdict = {
   ok: !degraded.length && (result ? result.status === 'GREEN' : false),
@@ -644,9 +701,13 @@ const verdict = {
   fullSuiteExit,
   notes,
   guidance: FIRST + '\n' + ({
-    GREEN: `Tests green + second-model review clean. Review the diff yourself, then run the ship rail: DEVLOG, commit, deploy-on-green (subject to ${OWNER}’s explicit authorization).`,
+    GREEN: `Tests green + second-model review clean. Review the diff yourself, then run the ship rail: DEVLOG, commit, your release steps (subject to ${OWNER}’s explicit authorization).`,
     TESTS_GREEN_UNREVIEWED: `Tests pass but NOBODY PEER-REVIEWED THE DIFF — every checker in the chain failed to produce a review. This is NOT green. Review it yourself line by line, and re-run the checker (or the peer-review skill) before the ship rail. Report it to ${OWNER} as "unreviewed", never as "reviewed, no findings".`,
-    MAX_CYCLES: 'Cycle cap without converging — ESCALATE TO HUMAN.',
+    // The owner's rule (29 Nov): work that cannot converge means the plan is broken; never patch on top of a broken plan.
+    MAX_CYCLES: 'Cycle cap reached with findings still open. Decide one thing from the approved plan, the report and the diff: can a credible fix keep the plan\u2019s approach and what it promised? ' +
+      'If NO (the fix would change what the plan says to do, or each round finds a new way around the same approach), the plan is broken: stop patching, run the work-prep workflow with these findings and the failed assumption as context, then tag-team with the revised plan as pinnedPlan; bring it to the owner only to split the scope or settle a product trade-off. ' +
+      'If YES (the plan\u2019s words stay true and only the code misses them), make the bounded fix yourself, run the tests, and get one clean review by another company\u2019s model before shipping. Security findings block either way.',
+    TESTS_GREEN_PARTIAL_REVIEW: `Tests pass but the checker saw only PART of the diff (it was cut to fit the review prompt). This is NOT green. Read the exact reviewed change with the pinned git diff named under degraded (not reviewCmd, which shows the folder as it is now); if degraded says the snapshot is unknown, re-run the review instead. Then review the cut part yourself or re-run the checker on it, and report it to ${OWNER} as "partly reviewed".`,
     HALT_REGRESSION: 'A previously-passing test now fails — human needed.',
     HALT_TEST_EDIT: 'Coder touched test files (reward-hacking guard). Re-run with allowTestEdits only if intended.',
     HALT_PLAN_CONTENTION: PLAN_CONTENTION_GUIDANCE,
@@ -654,6 +715,7 @@ const verdict = {
     ABORT_PLAN_FAILED: 'Planner agent failed.',
     ABORT_PLANCHECK_FAILED: 'Plan-check wrapper failed.',
     ABORT_REVIEW_FAILED: 'Review wrapper failed.',
+    ABORT_REVIEW_DIFF_MISSING: 'The review diff or changed-file list could not be written, so nothing was reviewed and test edits were not checked. Nothing here is green.',
   }[result ? result.status : 'NO_RESULT'] || 'Loop ended.') + (notes.length ? '\nnoted, not built: show these to the owner' : ''),
 }
 log(FIRST)

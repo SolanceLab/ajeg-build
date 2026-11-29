@@ -159,6 +159,15 @@ class LessonsTests(unittest.TestCase):
         # --file belongs to the root position only
         self.assertNotEqual(cli('list', '--file', self.file).returncode, 0)
 
+    def test_approved_brief_is_newest_first_without_evidence_or_words(self):
+        for n in ('first', 'second'):
+            self.propose(n)
+        for i in ('L1', 'L2'):
+            self.assertEqual(self.run_('approve', i, '--who', 'Riley', '--words', 'quoted words').returncode, 0)
+        out = self.run_('approved', '--brief').stdout.splitlines()
+        self.assertEqual(out, ['L2 · step: build · second', 'L1 · step: build · first'])
+        self.assertNotIn('yes:', ''.join(out))
+        self.assertNotIn('evidence:', ''.join(out))
 
 
 class TrackedLessonsAreNotRead(unittest.TestCase):

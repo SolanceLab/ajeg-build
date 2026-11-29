@@ -588,7 +588,7 @@ test('tag-team outside coder uses 2 helper calls per cycle and cleans up on succ
         pinnedPlan:{approach:'write out.txt',files:['out.txt'],steps:['create out.txt'],testPlan:'true'},
       },async(label,prompt)=>{
         if(label==='tag-team:settings') return {ok:true,config:{_repo:repo,_workspace:repo,_decisions:null}};
-        if(label==='baseline') return {isRepo:true,head,branch:'main',dirty:false,baseTree,testCmd:'true'};
+        if(label==='baseline') return {isRepo:true,head,branch:'main',dirty:false,baseTree,commonDir:'/repo/.git',reviewDir:'/repo/.git/tag-team-review.AbCd1234',testCmd:'true'};
         if(label==='code:c1:codex:start') {
           const lines=prompt.split('\n');
           const prepareCmd=lines.find(l=>l.startsWith('common=$(git -C '));
@@ -659,7 +659,7 @@ test('tag-team outside coder uses 2 helper calls per cycle and cleans up on succ
           assert.equal(cleaned.status,0,cleaned.stderr);
           return {ok:cleaned.status===0};
         }
-        if(label==='review:c1') return {exitCode:0,allGreen:true,failures:[],testEditedFiles:[],ranChecker:true,checkerUsed:'codex',checkerErrors:[],blockingFindings:[],suggestions:[],summary:'clean'};
+        if(label==='review:c1') return {diffTruncated:false,exitCode:0,allGreen:true,failures:[],testEditedFiles:[],ranChecker:true,checkerUsed:'codex',checkerErrors:[],blockingFindings:[],suggestions:[],summary:'clean'};
         if(label==='verify') {
           const tree=spawnSync('/bin/sh',['-c',`T=$(mktemp); trap 'rm -f "$T"' EXIT; cp ${join(repo,'.git/index')} "$T" && GIT_INDEX_FILE="$T" git -C ${repo} add -A && GIT_INDEX_FILE="$T" git -C ${repo} write-tree`],{encoding:'utf8'}).stdout.trim();
           return {headMoved:false,smuggledCommits:[],diffStat:'out.txt | 1 +',tree};
@@ -729,7 +729,7 @@ test('tag-team outside coder launches cleanly when repo is a relative path',asyn
       pinnedPlan:{approach:'write out.txt',files:['out.txt'],steps:['create out.txt'],testPlan:'true'},
     },async(label,prompt)=>{
       if(label==='tag-team:settings') return {ok:true,config:{_repo:repoAbs,_workspace:repoAbs,_decisions:null}};
-      if(label==='baseline') return {isRepo:true,head,branch:'main',dirty:false,baseTree,testCmd:'true'};
+      if(label==='baseline') return {isRepo:true,head,branch:'main',dirty:false,baseTree,commonDir:'/repo/.git',reviewDir:'/repo/.git/tag-team-review.AbCd1234',testCmd:'true'};
       if(label==='code:c1:codex:start') {
         const lines=prompt.split('\n');
         const prepareCmd=lines.find(l=>l.startsWith('common=$(git -C '));
@@ -772,7 +772,7 @@ test('tag-team outside coder launches cleanly when repo is a relative path',asyn
         assert.equal(cleaned.status,0,cleaned.stderr);
         return {exitCode,tree:finalTree,logTail:'',cleaned:cleaned.status===0};
       }
-      if(label==='review:c1') return {exitCode:0,allGreen:true,failures:[],testEditedFiles:[],ranChecker:true,checkerUsed:'codex',checkerErrors:[],blockingFindings:[],suggestions:[],summary:'clean'};
+      if(label==='review:c1') return {diffTruncated:false,exitCode:0,allGreen:true,failures:[],testEditedFiles:[],ranChecker:true,checkerUsed:'codex',checkerErrors:[],blockingFindings:[],suggestions:[],summary:'clean'};
       if(label==='verify') return {headMoved:false,smuggledCommits:[],diffStat:'out.txt | 1 +',tree:finalTree};
       throw new Error(`unexpected label: ${label}`);
     });
@@ -790,10 +790,10 @@ test('tag-team unpinned runs draft and revise plans on sonnet and name work-prep
   const plan={approach:'small fix',files:['src/app.js'],steps:['edit src/app.js'],testPlan:'npm test'};
   const commonReplies=(label)=>{
     if(label==='tag-team:settings') return {ok:true,config:{_repo:'/repo',_workspace:'/repo',_decisions:null}};
-    if(label==='baseline') return {isRepo:true,head:baseSha,branch:'main',dirty:false,baseTree,testCmd:'npm test'};
+    if(label==='baseline') return {isRepo:true,head:baseSha,branch:'main',dirty:false,baseTree,commonDir:'/repo/.git',reviewDir:'/repo/.git/tag-team-review.AbCd1234',testCmd:'npm test'};
     if(label==='plan:draft'||label.startsWith('plan:revise')) return plan;
     if(label==='code:c1') return {summary:'done',changedFiles:['src/app.js']};
-    if(label==='review:c1') return {exitCode:0,allGreen:true,failures:[],testEditedFiles:[],ranChecker:true,checkerUsed:'codex',checkerErrors:[],blockingFindings:[],suggestions:[],summary:'clean'};
+    if(label==='review:c1') return {diffTruncated:false,exitCode:0,allGreen:true,failures:[],testEditedFiles:[],ranChecker:true,checkerUsed:'codex',checkerErrors:[],blockingFindings:[],suggestions:[],summary:'clean'};
     if(label==='verify') return {headMoved:false,smuggledCommits:[],diffStat:'src/app.js | 1 +'};
     return null;
   };
@@ -808,7 +808,7 @@ test('tag-team unpinned runs draft and revise plans on sonnet and name work-prep
   assert.ok(approved.result.guidance.startsWith('FIRST: record this run'));
   const draftCall=approved.calls.find(c=>c.label==='plan:draft');
   assert.equal(draftCall.model,'sonnet');
-  assert.equal(draftCall.agentType,undefined);
+  assert.equal(draftCall.agentType,'ajeg:planner');
   assert.ok(approved.calls.some(c=>c.label==='plan:cross-check r1'));
 
   // 2. Contention revises on sonnet and halts naming work-prep as the next run
@@ -823,7 +823,7 @@ test('tag-team unpinned runs draft and revise plans on sonnet and name work-prep
   assert.equal(halted.result.guidance.split('FIRST: record this run').length,2);
   assert.equal(halted.calls.find(c=>c.label==='plan:draft').model,'sonnet');
   assert.equal(halted.calls.find(c=>c.label==='plan:revise r1').model,'sonnet');
-  assert.equal(halted.calls.find(c=>c.label==='plan:revise r1').agentType,undefined);
+  assert.equal(halted.calls.find(c=>c.label==='plan:revise r1').agentType,'ajeg:planner');
   assert.match(halted.result.guidance,/work-prep/);
   assert.ok(halted.logs.some(l=>/work-prep/.test(l)));
 });
@@ -833,7 +833,7 @@ test('every tag-team checker preset runs under run-bounded',async()=>{
   for(const name of ['codex','grok','gemini','agy']) {
     const {calls}=await run('tag-team',{repo:'/repo',task:'Fix bug',maxCycles:1,checker:[name]},(label)=>{
       if(label==='tag-team:settings') return {ok:true,config:{_repo:'/repo',_workspace:'/repo',_decisions:null}};
-      if(label==='baseline') return {isRepo:true,head:'a'.repeat(40),branch:'main',dirty:false,baseTree:'b'.repeat(40),testCmd:'npm test'};
+      if(label==='baseline') return {isRepo:true,head:'a'.repeat(40),branch:'main',dirty:false,baseTree:'b'.repeat(40),commonDir:'/repo/.git',reviewDir:'/repo/.git/tag-team-review.AbCd1234',testCmd:'npm test'};
       if(label==='plan:draft') return plan;
       return null;
     });
@@ -868,10 +868,10 @@ test('tag-team folds confirmed plan issues for up to three rounds',async()=>{
   const plan={approach:'small fix',files:['src/app.js'],steps:['edit src/app.js'],testPlan:'npm test'};
   const commonReplies=(label)=>{
     if(label==='tag-team:settings') return {ok:true,config:{_repo:'/repo',_workspace:'/repo',_decisions:null}};
-    if(label==='baseline') return {isRepo:true,head:baseSha,branch:'main',dirty:false,baseTree,testCmd:'npm test'};
+    if(label==='baseline') return {isRepo:true,head:baseSha,branch:'main',dirty:false,baseTree,commonDir:'/repo/.git',reviewDir:'/repo/.git/tag-team-review.AbCd1234',testCmd:'npm test'};
     if(label==='plan:draft') return plan;
     if(label==='code:c1') return {summary:'done',changedFiles:['src/app.js']};
-    if(label==='review:c1') return {exitCode:0,allGreen:true,failures:[],testEditedFiles:[],ranChecker:true,checkerUsed:'codex',checkerErrors:[],blockingFindings:[],suggestions:[],summary:'clean'};
+    if(label==='review:c1') return {diffTruncated:false,exitCode:0,allGreen:true,failures:[],testEditedFiles:[],ranChecker:true,checkerUsed:'codex',checkerErrors:[],blockingFindings:[],suggestions:[],summary:'clean'};
     if(label==='verify') return {headMoved:false,smuggledCommits:[],diffStat:'src/app.js | 1 +'};
     return null;
   };

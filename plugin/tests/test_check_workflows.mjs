@@ -85,3 +85,14 @@ test('malformed colon agentTypes fail', async () => {
     );
   }
 });
+
+test('ajeg:<name> must match a plugin agent file', async () => {
+  const wf = n => `export const meta = { name: 'sample' };\nawait agent('go', { agentType: 'ajeg:${n}' });\n`;
+  const bad = await withTempProject(wf('runer'), ['runner']);
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /unknown agentType ajeg:runer/);
+  for (const n of ['runner', 'coder', 'planner']) {
+    const ok = await withTempProject(wf(n), [n]);
+    assert.equal(ok.status, 0, ok.stderr);
+  }
+});

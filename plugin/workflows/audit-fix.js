@@ -210,7 +210,7 @@ const gate = await agent(
   `Run a second-model review of a fix plan and transcribe its verdict. Do not judge the plan yourself. Use Bash timeout 600000 for each command.
 
 1. Run: mktemp -d /tmp/audit-fix.XXXXXX and call the directory it prints REVIEW_DIR (a fixed path under /tmp, so the sandboxed reviewers can read it). With the Write tool, save the FIX PLAN below to REVIEW_DIR/plan.json. In every command below, replace REVIEW_DIR with that exact path: shell variables do not survive between separate Bash calls.
-2. Run: run-bounded --timeout 570 --idle 240 -- codex exec --skip-git-repo-check --ephemeral -s read-only -C ${q(repo)} "${REVIEW_PROMPT}"
+2. Run: run-bounded --timeout 570 --idle 240 -- codex exec -c model_reasoning_effort=high --skip-git-repo-check --ephemeral -s read-only -C ${q(repo)} "${REVIEW_PROMPT}"
 3. If that produced no substantive review (non-zero exit, empty output, an auth/quota/model error, or narration with no assessment), run the same prompt once via: cd ${q(repo)} && run-bounded --timeout 570 --idle 570 -- agy --sandbox --add-dir REVIEW_DIR -p="${REVIEW_PROMPT}"
 4. Run rm -rf REVIEW_DIR. Report the reviewer's verdict and reasons exactly as it gave them, and which reviewer ran. If neither produced a substantive review, report verdict BLOCK with the reason "no second-model review ran".
 

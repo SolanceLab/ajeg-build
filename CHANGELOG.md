@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.9.0
+
+Tag-team works again, and every step costs less.
+
+**The fix**
+- The outside reviewer now gets the whole change inside its prompt, read from standard input, so it runs nothing. Since 22 Nov it had been told to build the diff itself with a command its read-only sandbox refuses, so it reviewed only part of each change (new files were missed) and runs went round extra laps. This also works on Windows, where Codex's read-only sandbox blocks every command (openai/codex#62670); not yet tested there. The same cause was found independently by Cygnus and ayakohi in relay-kit, who also pointed out the Windows limit. Thank you both.
+- When a change is too big for the prompt, the result says it was only partly reviewed and names the exact reviewed diff.
+- Paths with an apostrophe no longer break the review.
+
+**Faster and lighter**
+- Small changes (up to two files and about 50 lines, nothing touching logins, data access, money or secrets) skip Prep and tag-team; medium ones skip Prep.
+- Tag-team's planner and coder start light: the same small task cost 67,772 tokens instead of 239,457. They read the owner's short `coder-rules.md` and the project's own CLAUDE.md or AGENTS.md.
+- Prep's top-tier judge only lists gaps in `judge.md`; a writer applies them to a copy of the plan, which replaces the plan only when every gap was applied. The judge step on one run: 48k tokens instead of 115k.
+- The release gate no longer reruns the whole test suite because a DEVLOG line or a test cache changed.
+- Verify's basic case is one `build-kit-receipt` command.
+- Codex calls set effort per role (plan checks high, reviews and builds medium) and name no model id.
+
+**Clearer stops**
+- At tag-team's round cap, the session decides whether the plan still holds: if not, back to Prep with the findings; if so, a bounded fix, the tests and one clean review.
+- One test-file rule for planner, coder and guard; the final full suite can wait past ten minutes.
+- Debug returns a pinned plan and builds only with `build: true`, never for a small fix.
+- Design says when the browser walk was skipped.
+
+**Safer for everyone**
+- The House licence, notice and author rules run only with `house_rules` on; every leak and security check runs for every repo.
+- A repo's `.build-kit.json` owner name never enters a prompt.
+- A receipt must name the configured full test command.
+
 ## 0.8.4
 
 Faster, lighter builds.

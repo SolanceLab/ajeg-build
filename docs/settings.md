@@ -29,9 +29,10 @@ Verify and Design use values from `.build-kit.json` only after `build-kit-trust 
 
 | File | What it holds |
 |---|---|
-| `settings.json` | `owner_name`, `workspace`, `owner`, `signer` (optional signing script), `private_words` and `private_ids` (your own names the release gate refuses), `readme_byline` (one README line the private-name check lets through, exactly; default none), `handoff` (the shape you chose once), and path keys for the store and record checks |
+| `settings.json` | `owner_name`, `workspace`, `owner`, `signer` (optional signing script), `private_words` and `private_ids` (your own names the release gate refuses), `house_rules` (true turns on the House release rules: PolyForm licence text, the Required Notice, the House author, the template layout; default false, so other repos get the universal checks only; leak and security checks run either way), `readme_byline` (one README line the private-name check lets through, exactly; default none), `handoff` (the shape you chose once), and path keys for the store and record checks |
 | `rules.json` | The laws `rule-check` audits: `{"script"?, "scriptLaws": [{key, needsRepo}], "rules": [{key, prompt, needsRepo}]}`. With no file the result is `NO_RULES`, never a pass |
 | `boundaries.json` | An array of strings: things fix agents must never touch. With none, `audit-fix` in fix mode refuses to start; audit-only still runs |
+| `coder-rules.md` | Markdown, kept short (a few hundred words): rules every planner and coder must follow in every project, new ones included. The planner and coder start without your global CLAUDE.md files, so put here what they must never break. With none, they follow only the project's own CLAUDE.md or AGENTS.md |
 
 ## Lessons
 

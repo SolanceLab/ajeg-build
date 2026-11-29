@@ -10,7 +10,9 @@ file means every key has its default; a file that exists but cannot be read or p
   private_words / private_ids  your own private names (regex fragments) and ids release_check refuses; default none
   signer        path to a signing script (default none; ~/.claude/scripts/solance-mark.py when it exists)
   proof_scripts folder holding timestamp.py for release proofs (default none; the House folder when it exists)
-  owner         the GitHub owner of your repos (default SolanceLab)
+  owner         the GitHub owner of your repos (default SolanceLab when house_rules is on, else none)
+  house_rules   true turns on the House checks (PolyForm text, Required Notice, House copyright line, owner,
+                template) and the House default signer and proof folder; default false (env SHIP_RAIL_HOUSE_RULES=1 wins)
   store_path, house_store_file, work_map_config, ships_py, root_pipeline
                 paths for the store checks and the records; default none (work_map_config and
                 root_pipeline default to files in the workspace when one is set)
@@ -73,11 +75,25 @@ def template_dir():
     return os.environ.get("SHIP_RAIL_TEMPLATE") or _str("template_dir") or BUNDLED_TEMPLATE
 
 
+def house_rules():
+    """True when the House rules apply: SHIP_RAIL_HOUSE_RULES=1, or the house_rules setting is true."""
+    if os.environ.get("SHIP_RAIL_HOUSE_RULES") == "1":
+        return True
+    return load().get("house_rules") is True
+
+
+def template_is_set():
+    """True when the settings or SHIP_RAIL_TEMPLATE name a template_dir."""
+    return bool(os.environ.get("SHIP_RAIL_TEMPLATE") or _str("template_dir"))
+
+
 def signer():
     """The signing script path, or None when none is set and the default does not exist."""
     v = os.environ.get("SHIP_RAIL_SOLANCE_MARK") or _str("signer")
     if v:
         return v
+    if not house_rules():
+        return None
     d = os.path.join(home(), ".claude", "scripts", "solance-mark.py")
     return d if os.path.isfile(d) else None
 
@@ -86,12 +102,14 @@ def proof_scripts():
     v = os.environ.get("SHIP_RAIL_PROOF_SCRIPTS") or _str("proof_scripts")
     if v:
         return v
+    if not house_rules():
+        return None
     d = os.path.join(home(), ".claude", "scripts", "solance-proof")
     return d if os.path.isdir(d) else None
 
 
 def github_owner():
-    return os.environ.get("SHIP_RAIL_OWNER") or _str("owner") or "SolanceLab"
+    return os.environ.get("SHIP_RAIL_OWNER") or _str("owner") or ("SolanceLab" if house_rules() else None)
 
 
 def store_path():

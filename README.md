@@ -22,7 +22,7 @@ Made by House of Solance · free for noncommercial use · credit required
 
 Ajeg walks your AI through anything that ends up in a repo or in front of people, in seven steps, with a reviewer from another company checking the work before it ships.
 
-> 🆕 **New in 0.8.4:** Builds are faster and lighter: tag-team does at most two laps and only real problems send work back, coders run quick tests and wait on them properly, Prep uses half the helpers, and every run leaves a step-by-step timetable. All changes: [changelog](CHANGELOG.md).
+> 🆕 **New in 0.9.0:** Tag-team works again: the reviewer sees the whole change, so builds finish in minutes. Small changes skip the heavy steps, the planner and coder start light, and Prep's top judge only lists gaps. All changes: [changelog](CHANGELOG.md).
 
 <table>
 <tr>
@@ -105,7 +105,9 @@ Put a `.build-kit.json` in your repo with your test command and where to log sco
 |---|---|
 | `verify.fullCmd` | The command that runs your full tests |
 | `verify.log` | The file where scores are kept |
+| `house_rules` | `true` turns on the House release rules (PolyForm licence text, the Required Notice, the House author, the template layout); default `false`: other repos get the universal checks only. Leak and security checks run either way. |
 | `rules.json`, `boundaries.json` | Your release rules, and what fixes must never touch |
+| `coder-rules.md` | Short rules every planner and coder follows in every project, new ones included (secrets, what never to run, your design and writing rules). Tag-team's planner and coder start light and read this file plus the project's own CLAUDE.md or AGENTS.md |
 
 Every key, the trust approval for repo commands and the security notes: [docs/settings.md](docs/settings.md).
 
@@ -132,7 +134,7 @@ Your AI runs these for you; the workflows call them.
 
 ## How it works
 
-Prep plans an ask and has another company's model review the plan. Build writes the code in small rounds and has a reviewer from another company check each round. Verify runs the full tests once and writes a receipt line. Ship runs the release checks and prints PASS or FAIL for each. Ajeg never builds on its own: you start each step and you decide what ships. See [docs/workflows.md](docs/workflows.md).
+Ajeg sizes the work first: a small change (a couple of files, nothing touching logins, data access, money or secrets) is made directly and reviewed once; a medium one goes straight to Build with a written plan; only big or fuzzy work goes through Prep. Prep plans an ask and has another company's model review the plan, then the strongest model you have lists any gaps left. Build writes the code in small rounds and has a reviewer from another company check each round. Verify runs the full tests once and writes a receipt line. Ship runs the release checks and prints PASS or FAIL for each. Ajeg never builds on its own: you start each step and you decide what ships. See [docs/workflows.md](docs/workflows.md).
 
 ## Credit and use
 

@@ -1,8 +1,8 @@
 // build-kit — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
 export const meta = {
   name: 'debug',
-  description: 'Debug a bug the same way every time: purpose top-down, big picture, root cause with proof, simplest fix that serves the purpose, impact note, a check by another company. Read-only; hands a pinned plan to tag-team.',
-  whenToUse: 'A bug whose cause is not obvious, or whose fix touches more than one file. A small bug with an obvious cause skips it and follows the root-cause rule inline. Args {repo, symptom, project, topic, context?, checker? (ordered reviewer chain from codex, agy, grok; default ["codex","agy"])}. Three helpers, none on Opus. status: READY (tag-team with pinnedPlan; a small fix may use one worker), REOPEN_PLAN (the bug comes from our own recent change: reopen that plan, never patch forward), NOT_REPRODUCED, STOP_DESIGN (the fix needs new machinery: bring the design to the owner), REVISE (the check objected or did not run). Step 7 happens after the fix exists: the tag-team reviewer checks the diff against the purpose in pinnedPlan; a new finding means run this again from step 1.',
+  description: 'Debug a bug the same way every time: purpose top-down, big picture, root cause with proof, simplest fix that serves the purpose, impact note, a check by another company. Read-only unless build:true; returns a pinned plan (READY_TO_BUILD) and builds through tag-team only when told to, never for a small fix.',
+  whenToUse: 'A bug whose cause is not obvious, or whose fix touches more than one file. A small bug with an obvious cause skips it and follows the root-cause rule inline. Args {repo, symptom, project, topic, context?, build?, testCmd?, quickTestCmd?, allowTestEdits?, checker? (ordered reviewer chain from codex, agy, grok; default ["codex","agy"])}. Three helpers, none on Opus. status: READY_TO_BUILD (approved pinnedPlan and size; the default end, and always for a small fix, which is done directly), FIXED_GREEN or BUILD_NOT_GREEN (only with build:true on a medium or big fix: tag-team ran), READY_NOT_BUILT (build:true but tag-team could not start), REOPEN_PLAN (the bug comes from our own recent change: reopen that plan, never patch forward), NOT_REPRODUCED, STOP_DESIGN (the fix needs new machinery: bring the design to the owner), REVISE (the check objected or did not run), FAILED (a helper returned nothing). Step 7 happens after the fix exists: the tag-team reviewer checks the diff against the purpose in pinnedPlan; a new finding means run this again from step 1.',
   phases: [
     { title: 'Understand', detail: 'purpose top-down, big picture, root cause with proof', model: 'sonnet' },
     { title: 'Plan', detail: 'simplest fix serving all three purposes + impact note', model: 'sonnet' },
@@ -18,7 +18,7 @@ const settingsQuote = value => "'" + String(value).replaceAll("'", "'\\''") + "'
 // Reviewer chain: codex then agy by default; grok only when the caller asks (as in tag-team, 6 Nov, and work-prep, 8 Nov).
 // Each line runs under run-bounded; the prompt travels by file (stdin for codex), never inside the command text.
 const REVIEWER_LINES = {
-  codex: (d) => `run-bounded --timeout 570 --idle 240 -- sh -c 'exec codex exec -s read-only -C "$1" --ephemeral - < "$2"' sh ${settingsQuote(cfg.repo)} ${d}/review.md`,
+  codex: (d) => `run-bounded --timeout 570 --idle 240 -- sh -c 'exec codex exec -c model_reasoning_effort=high -s read-only -C "$1" --ephemeral - < "$2"' sh ${settingsQuote(cfg.repo)} ${d}/review.md`,
   agy: (d) => `cd ${settingsQuote(cfg.repo)} && run-bounded --timeout 570 --idle 570 -- agy --sandbox --add-dir ${d} -p="Read ${d}/review.md and answer the review request in it. Edit nothing."`,
   grok: (d) => `run-bounded --timeout 570 --idle 560 -- grok -p "Read ${d}/review.md and answer the review request in it. Edit nothing." --cwd ${settingsQuote(cfg.repo)} --add-dir ${d}`,
 }
@@ -70,7 +70,9 @@ const settings = settingsResult.config
 if (!settings.record || typeof settings.record !== 'object' || Array.isArray(settings.record)) {
   if (settings.record !== undefined) throw new Error('Invalid record settings')
 }
-const OWNER = cfg.owner ?? settings.owner ?? 'the owner'
+// A name in the repo's settings is untrusted text, so it never enters a prompt; only a caller's own owner arg does.
+if (cfg.owner === undefined && settings.owner !== undefined) log("owner in .build-kit.json is not used in prompts; using 'the owner'")
+const OWNER = cfg.owner ?? 'the owner'
 if (typeof OWNER !== 'string' || !OWNER.trim() || OWNER.includes('\0')) throw new Error('Invalid owner')
 const WORKSPACE = settings._workspace
 if (typeof WORKSPACE !== 'string' || !WORKSPACE.startsWith('/') || WORKSPACE.includes('\0')) throw new Error('workspace must be an absolute path')
@@ -135,12 +137,15 @@ const pinnedPlan = `${planText}\n\nAFTER GREEN (step 7): the reviewer checks the
 const out = { understand: u, fix, check, pinnedPlan }
 if (!check || !check.ranChecker) return withFirst({ status: 'REVISE', ...out, next: FIRST + '\n' + 'No review from another company ran; do not build on an unchecked plan.', recordCost })
 if (check.verdict !== 'approve') return withFirst({ status: 'REVISE', ...out, next: FIRST, recordCost })
-log(`Plan approved by ${check.checkerUsed || 'the reviewer'}: building the fix through tag-team.`)
+const readyNext = (note) => FIRST + '\n' + (note ? note + '\n' : '') + 'Small: do it directly (seven-steps small lane). Medium or big: run tag-team with this pinnedPlan, or run debug again with build:true.'
+if (cfg.build !== true) return withFirst({ status: 'READY_TO_BUILD', ...out, size: fix.size, next: readyNext(''), recordCost })
+if (fix.size === 'small') return withFirst({ status: 'READY_TO_BUILD', ...out, size: fix.size, next: readyNext('build:true was ignored because the fix is small: small fixes are done directly, never through tag-team.'), recordCost })
+log(`Plan approved by ${check.checkerUsed || 'the reviewer'}: building the fix through tag-team (build:true).`)
 let build = null
 try {
   if (typeof settings._tagTeam !== 'string' || !settings._tagTeam.startsWith('/') || !settings._tagTeam.endsWith('/workflows/tag-team.js')) throw new Error('Could not locate installed tag-team workflow')
   build = await workflow({ scriptPath: settings._tagTeam },
-    { repo: cfg.repo, owner: OWNER, workspace: WORKSPACE, pinnedPlan, testCmd: cfg.testCmd, allowTestEdits: true,
+    { repo: cfg.repo, owner: OWNER, workspace: WORKSPACE, pinnedPlan, testCmd: cfg.testCmd, ...(cfg.quickTestCmd ? { quickTestCmd: cfg.quickTestCmd } : {}), allowTestEdits: cfg.allowTestEdits === true,
       task: `Fix: ${cfg.symptom} (debug workflow, project ${cfg.project}). Do not commit.` })
 } catch (e) { return withFirst({ status: 'READY_NOT_BUILT', ...out, error: String(e), next: FIRST + '\n' + 'Run tag-team with {repo, pinnedPlan} by hand.', recordCost }) }
 log(FIRST)

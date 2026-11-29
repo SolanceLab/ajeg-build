@@ -68,17 +68,17 @@ test('prep takes args over settings and skips an unconfigured record',()=>tempor
 test('debug reads configured records and calls its installed sibling',()=>temporary(async repo=>{
   await writeFile(join(repo,'.build-kit.json'),JSON.stringify({owner:'Riley',workspace:repo,record:{decisions:'decisions.txt'}}));
   let handoff;
-  const {calls,result}=await run('debug',{repo,symptom:'route',topic:'navigation',project:'demo'},label=>{
+  const {calls,result}=await run('debug',{repo,symptom:'route',topic:'navigation',project:'demo',build:true},label=>{
     if(label==='understand') return {reproduced:true,caused_by_our_change:false,root_cause:'cause',evidence:'test',product_purpose:'booking',part_job:'route',change_being_made:'none',fixed_looks_like:'works'};
-    if(label==='plan') return {needs_new_machinery:false,size:'small',chosen:'fix',steps:['fix'],touches:'route',could_break:'route',moves:'none'};
+    if(label==='plan') return {needs_new_machinery:false,size:'medium',chosen:'fix',steps:['fix'],touches:'route',could_break:'route',moves:'none'};
     if(label==='check') return {ranChecker:true,verdict:'approve'};
   },async(ref,args)=>{handoff={ref,args};return {ok:true}});
   assert.equal(result.status,'FIXED_GREEN');
   assert.match(result.recordCost,/--workflow debug/);
   assert.ok(result.next.startsWith('FIRST: record this run'));
   assert.equal(handoff.ref.scriptPath,fileURLToPath(new URL('../workflows/tag-team.js',import.meta.url)));
-  assert.equal(handoff.args.owner,'Riley');
-  assert.match(calls.find(c=>c.label==='understand').prompt,/Riley's recorded words/);
+  assert.equal(handoff.args.owner,'the owner');  // a repo's .build-kit.json owner never enters prompts
+  assert.match(calls.find(c=>c.label==='understand').prompt,/the owner's recorded words/);
   assert.match(calls.find(c=>c.label==='understand').prompt,/decisions\.txt/);
 }));
 
@@ -151,7 +151,7 @@ test('prep states the UNREVIEWED first line plainly when every reviewer is out',
 
 test('tag-team hardens settings like work-prep and debug',()=>temporary(async repo=>{
   const base={repo,task:'task',pinnedPlan:'p',maxCycles:1};
-  const reply=label=>label==='baseline'?{isRepo:true,head:'a'.repeat(40),branch:'main',dirty:false,baseTree:'b'.repeat(40),testCmd:'true'}:null;
+  const reply=label=>label==='baseline'?{isRepo:true,head:'a'.repeat(40),branch:'main',dirty:false,baseTree:'b'.repeat(40),commonDir:'/repo/.git',reviewDir:'/repo/.git/tag-team-review.AbCd1234',testCmd:'true'}:null;
   const outside=join(repo,'outside.json');
   await writeFile(outside,JSON.stringify({owner:'X'}));
   await symlink(outside,join(repo,'.build-kit.json'));
@@ -165,7 +165,8 @@ test('tag-team hardens settings like work-prep and debug',()=>temporary(async re
   const {calls}=await run('tag-team',base,reply);
   const code=calls.find(c=>c.label==='code:c1');
   assert.doesNotMatch(code.prompt,/Named\nowner|\u001b|x{201}/);
-  assert.match(code.prompt,/Namedowner/);
+  assert.match(code.prompt,/Leave the owner's computer/);
+  assert.doesNotMatch(code.prompt,/Named/);
   await writeFile(join(repo,'.build-kit.json'),JSON.stringify({workspace:'/tmp'}));
   await run('tag-team',{...base,workspace:'/tmp'},reply);
 }));

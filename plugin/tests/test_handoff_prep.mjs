@@ -50,7 +50,9 @@ function prepReply(over={},files={}) {
     if(label==='clear-stale') return {owner_mismatch:false,remaining:[]};
     if(label==='work-prep:finish') return finishFor(prompt,{...PLAN_FILES,...files});
     if(label==='lessons') return {ok:true,text:''};
-    if(label==='judge:promote') return {ok:true};
+    if(label==='judge:verdict') return {ok:true,text:'# Judge\n\n## Verdict\nGAPS\n\n## Gaps\n1. Plan: add a default.\n\n## Refuted\n'};
+    if(label==='judge:apply') return {ok:true,applied:1};
+    if(label==='judge:swap'||label==='judge:note') return {ok:true};
     return {status:'ok',note:'',bytes:1};
   };
 }
@@ -232,8 +234,8 @@ test('rerun cleanup covers handoff.md',()=>temporary(async repo=>{
 
 test('work-prep keeps at most 3 bookkeeping runner calls outside the model and CLI step chains',async()=>{
   const source=await readFile(new URL('../workflows/work-prep.js',import.meta.url),'utf8');
-  // the step chain runner (label is the chain entry), the judge promotion and the unreviewed marking only run on those branches
-  const ALLOWED_EXTRA=['label,','judge:promote','plan:mark-unreviewed'];
+  // the step chain runner (label is the chain entry), the judge verdict and note and the unreviewed marking only run on those branches
+  const ALLOWED_EXTRA=['label,','judge:verdict','judge:note','judge:swap','plan:mark-unreviewed','review:verdict'];
   const sites=source.split('\n').filter(l=>l.includes("agentType: 'ajeg:runner'")||l.includes("agentType:'ajeg:runner'"));
   const bookkeeping=sites.filter(l=>!ALLOWED_EXTRA.some(a=>l.includes(`label: '${a}`)||l.includes(`{ ${a}`)));
   assert.ok(bookkeeping.length<=3,bookkeeping.join('\n'));

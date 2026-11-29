@@ -10,13 +10,13 @@ async function run(args,respond) {
   return {result,calls};
 }
 const plan={approach:'PLAN-PROMISE small fix',files:['src/app.js'],steps:['edit'],testPlan:'npm test'};
-const review=(over={})=>({exitCode:0,allGreen:true,failures:[],testEditedFiles:[],ranChecker:true,checkerUsed:'codex',checkerErrors:[],blockingFindings:[],suggestions:[],summary:'clean',...over});
+const review=(over={})=>({diffTruncated:false,exitCode:0,allGreen:true,failures:[],testEditedFiles:[],ranChecker:true,checkerUsed:'codex',checkerErrors:[],blockingFindings:[],suggestions:[],summary:'clean',...over});
 // `reviews` is a list: one reply per cycle; `finals` one reply per final-tests call.
 function replies({reviews=[review()],finals=[{exitCode:0,failures:[]}]}={}) {
   let f=0;
   return (label)=>{
     if(label==='tag-team:settings') return {ok:true,config:{_repo:'/repo',_workspace:'/repo',_decisions:null}};
-    if(label==='baseline') return {isRepo:true,head:'a'.repeat(40),branch:'main',dirty:false,baseTree:'b'.repeat(40),testCmd:'npm test'};
+    if(label==='baseline') return {isRepo:true,head:'a'.repeat(40),branch:'main',dirty:false,baseTree:'b'.repeat(40),commonDir:'/repo/.git',reviewDir:'/repo/.git/tag-team-review.AbCd1234',testCmd:'npm test'};
     if(label.startsWith('code:c')) return {summary:'done',changedFiles:['src/app.js']};
     const m=/^review:c(\d+)$/.exec(label);
     if(m) return reviews[Math.min(Number(m[1]),reviews.length)-1];
@@ -110,10 +110,10 @@ test('without a quick command the coder still gets the waiting rule',async()=>{
   assert.match(p,/Run only the test command `npm run full`/);
 });
 
-test('the review and final-test prompts carry the waiting rule',async()=>{
+test('the review prompt carries the waiting rule and the final-test prompt waits detached',async()=>{
   const {calls}=await run({...base,quickTestCmd:'npm run fast'},replies());
   assert.match(prompt(calls,'review:c1'),/pgrep -f/);
-  assert.match(prompt(calls,'final-tests'),/pgrep -f/);
+  assert.match(prompt(calls,'final-tests'),/build-kit-detach status/);
 });
 test('default maxCycles is 2 and an explicit maxCycles still overrides',async()=>{
   const bad=review({allGreen:false,exitCode:1,failures:['t'],blockingFindings:['b']});

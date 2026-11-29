@@ -187,13 +187,20 @@ def check_branch(ctx):
     br = out.strip()
     if code != 0:
         return False, "cannot read branch: %s" % first_line(err)
-    return br == "main", "on %s" % br
+    _, head, _ = git(ctx, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+    default = head.strip()[len("origin/"):] if head.strip().startswith("origin/") else None
+    if default is None:  # origin/HEAD unavailable: fall back to main
+        if br == "main":
+            return True, "on %s" % br
+    elif br == default:
+        return True, "on %s (origin/HEAD points here)" % br if default != "main" else "on %s" % br
+    return False, "on %s" % br
 
 
 def check_origin(ctx):
     # Effective URLs (url.*.insteadOf / pushInsteadOf applied): where fetch and push really go.
-    owner = re.escape(ctx.owner)
-    names = []
+    owner = re.escape(ctx.owner) if ctx.owner else r"([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)"
+    names, owners = [], set()
     for label, args in (("fetch", ("remote", "get-url", "--all", "origin")),
                         ("push", ("remote", "get-url", "--push", "--all", "origin"))):
         code, out, err = git(ctx, *args)
@@ -205,10 +212,18 @@ def check_origin(ctx):
                  or re.fullmatch(r"git@github\.com:%s/([A-Za-z0-9._-]+?)(?:\.git)?" % owner, url))
             if not m or m.group(1) in (".", ".."):
                 return False, "origin %s URL is not %s/<name>: %s" % (label, ctx.owner, url)
-            names.append(m.group(1))
+            if ctx.owner:
+                names.append(m.group(1))
+            else:
+                owners.add(m.group(1))
+                names.append(m.group(2))
+    if len(owners) > 1:
+        return False, "origin fetch and push URLs name different owners: %s" % " vs ".join(sorted(owners))
     if len(set(names)) != 1:
         return False, "origin fetch and push URLs name different repos: %s" % " vs ".join(sorted(set(names)))
     ctx.name = names[0]
+    if owners:
+        ctx.owner = next(iter(owners))  # no owner set: the later steps use the owner the origin names
     return True, ctx.name
 
 
@@ -373,6 +388,13 @@ def _fingerprints_match(a, b):
     return a is not None and a == b
 
 
+def _fingerprint_skips(rel):
+    """Files the ship steps and test runs rewrite themselves: the top-level DEVLOG.md, test caches, .pyc, .DS_Store."""
+    parts = rel.split("/")
+    return (rel == "DEVLOG.md" or "__pycache__" in parts[:-1] or ".pytest_cache" in parts[:-1]
+            or parts[-1].endswith(".pyc") or parts[-1] == ".DS_Store")
+
+
 def _ignored_fingerprint(ctx):
     """Digest of every ignored file, nested ones too (node_modules, build output): size, mtime_ns and file mode
     per file, a symlink by its target string, sorted. A clean git tree says nothing about them, yet the
@@ -383,6 +405,8 @@ def _ignored_fingerprint(ctx):
     h = hashlib.sha256()
     try:
         for rel in sorted(r for r in out.split("\0") if r):
+            if _fingerprint_skips(rel):
+                continue
             path = os.path.join(ctx.repo, rel)
             if os.path.islink(path):
                 # the target string plus the resolved target's size and mtime; a dangling or
@@ -713,6 +737,10 @@ def _notice_required_line(path):
 
 
 def check_licence_notice(ctx):
+    if not (kit_settings.house_rules() or kit_settings.template_is_set()):
+        have = [n for n in ("LICENSE", "LICENSE.md", "LICENSE.txt") if os.path.isfile(ctx.p(n))]
+        return (True, "%s present (house rules off)" % have[0]) if have else (
+            False, "no LICENSE, LICENSE.md or LICENSE.txt at the repo root")
     if not os.path.isdir(ctx.template):
         return False, "template not found at %s" % ctx.template
     bad = []
@@ -1114,8 +1142,8 @@ def check_changelog_version(ctx):
     return False, "no versioned '## ' heading in CHANGELOG.md"
 
 
-# Matches the whole line build-kit-receipt writes; the cmd field is never read.
-RECEIPT_RE = re.compile(r'^\s*-\s+\d{4}-\d{2}-\d{2} (?:[01]\d|2[0-3]):[0-5]\d \u00b7 session: [^\u00b7\r\n]+ \u00b7 project: [^\u00b7\r\n]+ \u00b7 receipt (full|quick) ([0-9a-f]{7,64})(\+dirty)? \u00b7 cmd: [^\u00b7\r\n]+ \u00b7 exit (-?\d+) \u00b7 [^\u00b7\r\n]+ \u00b7 \d+s\s*$')
+# Matches the whole line build-kit-receipt writes; the cmd field is captured (group 5) and compared when verify.fullCmd is set.
+RECEIPT_RE = re.compile(r'^\s*-\s+\d{4}-\d{2}-\d{2} (?:[01]\d|2[0-3]):[0-5]\d \u00b7 session: [^\u00b7\r\n]+ \u00b7 project: [^\u00b7\r\n]+ \u00b7 receipt (full|quick) ([0-9a-f]{7,64})(\+dirty)? \u00b7 cmd: ([^\u00b7\r\n]+) \u00b7 exit (-?\d+) \u00b7 [^\u00b7\r\n]+ \u00b7 \d+s\s*$')
 FULL_HASH_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
@@ -1144,6 +1172,35 @@ def _only_devlog_since(ctx, base, head, rel):
     return True
 
 
+def _verify_full_cmd(ctx):
+    """verify.fullCmd from .build-kit.json at the repo root, or None. A symlinked file is refused (None); nothing in it is run."""
+    path = ctx.p(".build-kit.json")
+    if os.path.islink(path) or not os.path.isfile(path):
+        return None
+    try:
+        v = (read_json(path).get("verify") or {}).get("fullCmd")
+    except Exception:
+        return None
+    return v.strip() if isinstance(v, str) and v.strip() else None
+
+
+def _receipt_text(value):
+    """The same clean-up build-kit-receipt applies to the cmd field (one line, no middle dot, 200 characters)."""
+    return str(value).replace("\r", " ").replace("\n", " ").replace("\u00b7", "-").strip()[:200]
+
+
+def _receipt_names(field, full_cmd):
+    """True when the receipt's cmd field is exactly what build-kit-receipt writes for full_cmd, run either as
+    `-- /bin/sh -c '<full_cmd>'` or as its own words `-- <full_cmd>`. Text is compared exactly, never re-parsed."""
+    field = field.strip()
+    forms = [_receipt_text(shlex.join(["/bin/sh", "-c", full_cmd]))]
+    try:
+        forms.append(_receipt_text(shlex.join(shlex.split(full_cmd))))
+    except ValueError:
+        pass
+    return field in [f.strip() for f in forms]
+
+
 def check_test_receipt(ctx):
     """Ship accepts only a full receipt with exit 0 naming the shipped commit, or an ancestor whose later commits each change only the DEVLOG."""
     root = yes_record.repo_root(ctx.repo)
@@ -1160,22 +1217,29 @@ def check_test_receipt(ctx):
             text = fh.read()
     except OSError:
         text = ""
+    full_cmd = _verify_full_cmd(ctx)
+    note = "" if full_cmd is not None else " (receipt command not checked: no verify.fullCmd in .build-kit.json)"
     for line in text.splitlines():
         m = RECEIPT_RE.match(line)
-        if not (m and m.group(1) == "full" and not m.group(3) and m.group(4) == "0"):
+        if not (m and m.group(1) == "full" and not m.group(3) and m.group(5) == "0"):
+            continue
+        if full_cmd is not None and not _receipt_names(m.group(4), full_cmd):
             continue
         c = _commit_of(ctx, m.group(2))
         if c == head:
-            return True, "full receipt with exit 0 for %s in %s" % (head[:7], path)
+            return True, "full receipt with exit 0 for %s in %s%s" % (head[:7], path, note)
         if c and _only_devlog_since(ctx, c, head, rel):
-            return True, "full receipt with exit 0 for %s; later commits change only %s" % (c[:7], rel)
+            return True, "full receipt with exit 0 for %s; later commits change only %s%s" % (c[:7], rel, note)
     cmd, _ = _suite_cmd(ctx)
     suite = shlex.join(cmd) if cmd else "<your full test command>"
+    if full_cmd is not None:
+        suite = "/bin/sh -c %s" % shlex.quote(full_cmd)
     fix = "cd %s && build-kit-receipt --scope full --devlog %s -- %s" % (shlex.quote(root), shlex.quote(path), suite)
     if yes_record.needs_exclude(root, path):
         fix = "python3 %s exclude %s && %s" % (shlex.quote(os.path.abspath(yes_record.__file__)), shlex.quote(root), fix)
-    return False, "no full receipt with exit 0 names %s in %s; on this commit run: %s (the ajeg verify workflow writes the same line)" % (
-        head[:7], path, fix)
+    want = " whose command is %r" % full_cmd if full_cmd is not None else ""
+    return False, "no full receipt with exit 0%s names %s in %s; on this commit run: %s (the ajeg verify workflow writes the same line)" % (
+        want, head[:7], path, fix)
 
 
 def check_publish_yes(ctx):

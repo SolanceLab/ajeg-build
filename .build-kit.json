@@ -1,0 +1,1 @@
+{"verify": {"fullCmd": "make test && make steps-test", "log": "DEVLOG.md"}}

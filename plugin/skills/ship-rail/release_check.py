@@ -673,6 +673,15 @@ def check(repo, room, launch):
     def rule(name, ok, detail=""):
         results.append((name, None if ok is None else bool(ok), detail))
 
+    # house=True: a rule that imposes our own identity (House author, PolyForm, our notice) runs only with
+    # house rules on; every other rule, security and leak checks included, runs for every repo as before.
+    hr_on = kit_settings.house_rules()
+
+    def rule(name, ok, detail="", house=False, _rule=rule):
+        if house and not hr_on:
+            return
+        _rule(name, ok, detail)
+
     # 1. name
     rule("name: room name, lowercase, no accents",
          re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", room) is not None, room)
@@ -706,12 +715,17 @@ def check(repo, room, launch):
              skill_rel or "general_skill points outside the repo")
 
     # 3. licence + notice
+    hr = kit_settings.house_rules()
     lic = read(repo / "LICENSE.md") or ""
-    rule("licence: LICENSE.md is PolyForm Noncommercial 1.0.0, word for word",
-         lic.startswith("# " + LICENCE_TITLE) and norm(lic) == norm(read(CANONICAL_LICENCE)))
     notice = read(repo / "NOTICE.md") or ""
     tmpl_heads, tmpl_notice, house = active_template()
-    rule("licence: NOTICE.md carries the Required Notice", tmpl_notice is None or tmpl_notice in notice.splitlines())
+    if hr:
+        rule("licence: LICENSE.md is PolyForm Noncommercial 1.0.0, word for word",
+             lic.startswith("# " + LICENCE_TITLE) and norm(lic) == norm(read(CANONICAL_LICENCE)))
+        rule("licence: NOTICE.md carries the Required Notice", tmpl_notice is None or tmpl_notice in notice.splitlines())
+    else:
+        rule("licence: a LICENSE, LICENSE.md or LICENSE.txt file exists at the repo root",
+             any((repo / n).is_file() for n in ("LICENSE", "LICENSE.md", "LICENSE.txt")))
 
     # 2 + 6. plugin manifest
     pj = {}
@@ -734,10 +748,11 @@ def check(repo, room, launch):
         rule("plugin: name is the room name", pj.get("name") == plugin_name and (not codex_present or cx.get("name") == plugin_name),
              also(str(pj.get("name")), cx.get("name")))
         rule("plugin: author is House of Solance", author == OWNER and (not codex_present or cx_author == OWNER),
-             also(str(author), cx_author))
-        rule("plugin: licence is PolyForm-Noncommercial-1.0.0",
-             pj.get("license") == LICENCE_ID and (not codex_present or cx.get("license") == LICENCE_ID),
-             also(str(pj.get("license")), cx.get("license")))
+             also(str(author), cx_author), house=True)
+        if hr:
+            rule("plugin: licence is PolyForm-Noncommercial-1.0.0",
+                 pj.get("license") == LICENCE_ID and (not codex_present or cx.get("license") == LICENCE_ID),
+                 also(str(pj.get("license")), cx.get("license")))
         uc = pj.get("userConfig")
         uc = uc if isinstance(uc, dict) else {}
         servers = pj.get("mcpServers")
@@ -795,7 +810,7 @@ def check(repo, room, launch):
     # package manifests agree on the licence
     for name in ("package.json",):
         p = repo / name
-        if p.is_file():
+        if hr and p.is_file():
             try:
                 pkg = json.loads(read(p) or "{}")
             except json.JSONDecodeError:
@@ -803,7 +818,7 @@ def check(repo, room, launch):
             lic_field = pkg.get("license") if isinstance(pkg, dict) else None
             rule(f"licence: {name} says {LICENCE_ID}", lic_field == LICENCE_ID, str(lic_field))
     pp = repo / "pyproject.toml"
-    if pp.is_file():
+    if hr and pp.is_file():
         rule("licence: pyproject.toml names PolyForm Noncommercial",
              re.search(r"polyform.noncommercial", read(pp) or "", re.I) is not None)
 
@@ -855,7 +870,7 @@ def check(repo, room, launch):
         if house:
             rule("readme: quick start installs from the public store", "marketplace add SolanceLab/plugins" in qtext)
     credit = readme.split("\n## Credit and use", 1)[1].split("\n## ", 1)[0] if "\n## Credit and use" in readme else ""
-    if house:
+    if hr and house:
         rule("readme: credit section carries the Required Notice and the commercial rule",
              REQUIRED_NOTICE.split(": ", 1)[1] in credit and "Commercial use needs our permission" in credit)
 
@@ -868,8 +883,9 @@ def check(repo, room, launch):
             head = (read(p) or "").splitlines()[:6]
             if not any(COMMENT_START.match(l) and COPYRIGHT_LINE in l for l in head):
                 bare.append(rel)
-    rule("credit: copyright line at the top of every source file", not bare,
-         ", ".join(bare[:8]) + (f" (+{len(bare) - 8} more)" if len(bare) > 8 else ""))
+    if hr:
+        rule("credit: copyright line at the top of every source file", not bare,
+             ", ".join(bare[:8]) + (f" (+{len(bare) - 8} more)" if len(bare) > 8 else ""))
 
     # 9. no House-private names anywhere
     hits = []
@@ -984,6 +1000,7 @@ def main(argv=None):
         return 1
     room = a.room or repo.name
     results = check(repo, room, a.launch)
+    print("house rules: " + ("on" if kit_settings.house_rules() else "off"))
     failed = 0
     for name, ok, detail in results:
         failed += ok is False

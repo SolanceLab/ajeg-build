@@ -7,7 +7,7 @@ usage:
   build-kit-lessons [--file FILE] list [--status proposed|approved|dropped]
   build-kit-lessons [--file FILE] approve Ln --who NAME --words TEXT [--lesson TEXT]
   build-kit-lessons [--file FILE] drop Ln --who NAME --words TEXT
-  build-kit-lessons [--file FILE] approved
+  build-kit-lessons [--file FILE] approved [--brief]
   build-kit-lessons [--file FILE] repeats
 
 The file is LESSONS.md at the top of the git checkout you run it in (or --file). Each record is one line:
@@ -223,7 +223,8 @@ def main(argv=None):
     p.add_argument('id')
     p.add_argument('--who')
     p.add_argument('--words')
-    sub.add_parser('approved')
+    p = sub.add_parser('approved')
+    p.add_argument('--brief', action='store_true')
     sub.add_parser('repeats')
     args = ap.parse_args(argv)
 
@@ -245,6 +246,10 @@ def main(argv=None):
         return 0
     if args.command == 'repeats':
         return cmd_repeats(path)
+    if args.command == 'approved' and args.brief:
+        for _, m in sorted(lines_with(path, 'approved'), key=lambda r: -int(r[1].group(1))):
+            print('L%s%sstep: %s%s%s' % (m.group(1), SEP, m.group(4), SEP, m.group(5)))
+        return 0
     status = {'list': getattr(args, 'status', None), 'approved': 'approved'}[args.command]
     for line, _ in lines_with(path, status):
         print(line)

@@ -125,7 +125,7 @@ async function runDetached(cmd, {prefix, phaseName, logName, argv0, parseTestOut
   let runDir, completion, primaryError, launchAttempted = false, cleaned = false
   try {
     const prepareCmd = `common=$(git -C ${q(repo)} rev-parse --path-format=absolute --git-common-dir) && umask 077 && mktemp -d "$common/verify.XXXXXXXX"`
-    const removeCmd = `common=$(git -C ${q(repo)} rev-parse --path-format=absolute --git-common-dir) && rm -rf -- "$common/<runName>"`
+    const removeCmd = `common=$(git -C ${q(repo)} rev-parse --path-format=absolute --git-common-dir) && rm -rf -- "\${common:?}/<runName>"`
     const started = await agent(
       `Prepare, write, and launch the detached command in repo "${repo}" in order.\n` +
       `1. Run this Bash command verbatim to create the private run directory (runDir):\n${prepareCmd}\n` +
@@ -197,7 +197,7 @@ phase('Walk')
 // kept alive by refs/build-kit/verify-snapshot so a linked worktree can check it out.
 let walkUpdate = C.walkUpdateCmd
 if (walkUpdate && walkUpdate.includes('{ref}')) {
-  const snapCmd = `cd ${q(repo)} && D=$(mktemp -d) && trap 'rm -rf "$D"' EXIT && ` +
+  const snapCmd = `cd ${q(repo)} && D=$(mktemp -d) && trap 'rm -rf "\${D:?}"' EXIT && ` +
     `idx=$(git rev-parse --absolute-git-dir)/index && { [ -f "$idx" ] && cp "$idx" "$D/index" || GIT_INDEX_FILE="$D/index" git read-tree HEAD; } && ` +
     `GIT_INDEX_FILE="$D/index" git add -A >/dev/null && tree=$(GIT_INDEX_FILE="$D/index" git write-tree) && ` +
     `sha=$(git commit-tree "$tree" -p HEAD -m 'build-kit verify snapshot') && git update-ref refs/build-kit/verify-snapshot "$sha" && echo "$sha"`

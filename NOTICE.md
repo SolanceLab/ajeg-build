@@ -7,3 +7,7 @@ Required Notice: Copyright (c) 2026 House of Solance (https://github.com/Solance
 ## Third-party code
 
 None. (List every third-party file here with its own licence text; the PolyForm licence does not apply to it.)
+
+## Credits
+
+- `Cygnus` and `ayakohi` (relay-kit) found the 0.9.0 reviewer bug independently and pointed out the Windows limit; credited by name with their permission (29 Nov 2026).

@@ -172,7 +172,7 @@ class GateCase(unittest.TestCase):
             "SHIP_RAIL_SOLANCE_MARK": os.path.join(r, "solance-mark.py"),
             "WORK_MAP_CONFIG": self.index,
             "SHIP_RAIL_STORE": self.store, "SHIP_RAIL_GH": gh, "SHIP_RAIL_OWNER": "SolanceLab",
-            "SHIP_RAIL_LSREMOTE": self.bare,
+            "SHIP_RAIL_LSREMOTE": self.bare, "SHIP_RAIL_HOUSE_RULES": "1",
         }
         self.env = env
         p = mock.patch.dict(os.environ, env)
@@ -2117,6 +2117,118 @@ class TestTestsOncePerCandidate(GateCase):
         self.assertEqual(self.rec(), {"a": 1})
         self.assertEqual(os.listdir(d), ["tests.json"])
 
+    def test_devlog_and_test_cache_files_stay_out_of_the_fingerprint(self):
+        self.put(".gitignore", "DEVLOG.md\n__pycache__/\nnode_modules/\n")
+        write(os.path.join(self.repo, "DEVLOG.md"), "one\n")
+        self.make_suite("mkdir -p pkg/__pycache__; echo x > pkg/__pycache__/a.pyc; echo 'Ran 3 tests'")
+        self.assertPasses("tests")
+        self.assertTrue(os.path.isfile(self.record))          # (b) a run that made cache files still wrote a record
+        with open(os.path.join(self.repo, "DEVLOG.md"), "a") as fh:
+            fh.write("two\n")
+        self.assertPasses("tests")                             # (a) a DEVLOG line does not force a rerun
+        self.assertEqual(self.new_runs(), 1)
+        write(os.path.join(self.repo, "node_modules", "x.js"), "1")
+        self.assertPasses("tests")                             # (c) any other ignored file still does
+        self.assertEqual(self.new_runs(), 2)
+
+
+class TestReceiptFullCmd(TestTestReceipt):
+    def kit(self, full_cmd):
+        write(os.path.join(self.repo, ".build-kit.json"), json.dumps({"verify": {"fullCmd": full_cmd}}))
+
+    def test_matching_cmd_passes_including_sh_wrapper_and_quotes(self):
+        self.kit("make test")
+        self.assertPasses("test-receipt", tag="v1.0.0")
+        self.only(receipt_line(self.tip, cmd="/bin/sh -c 'make test'"))
+        self.assertPasses("test-receipt", tag="v1.0.0")
+
+    def test_other_cmd_fails_naming_the_expected_one(self):
+        self.kit("make test")
+        self.only(receipt_line(self.tip, cmd="true"))
+        l = self.line(self.assertFails("test-receipt", tag="v1.0.0"), "test-receipt")
+        self.assertIn("'make test'", l)
+
+    def test_no_full_cmd_passes_with_a_note(self):
+        l = self.line(self.assertPasses("test-receipt", tag="v1.0.0"), "test-receipt")
+        self.assertIn("receipt command not checked: no verify.fullCmd in .build-kit.json", l)
+
+    def test_symlinked_kit_file_is_not_read(self):
+        other = os.path.join(self.root, "other.json")
+        write(other, json.dumps({"verify": {"fullCmd": "nope"}}))
+        os.symlink(other, os.path.join(self.repo, ".build-kit.json"))
+        self.assertPasses("test-receipt", tag="v1.0.0")
+
+
+class TestHouseRulesOff(GateCase):
+    """A scratch MIT repo with house rules off and no owner: no PolyForm, notice or copyright demands."""
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.dict(os.environ)
+        p.start()
+        self.addCleanup(p.stop)
+        for k in ("SHIP_RAIL_HOUSE_RULES", "SHIP_RAIL_OWNER", "SHIP_RAIL_TEMPLATE"):
+            os.environ.pop(k, None)
+        write(os.path.join(self.repo, "LICENSE"), "MIT License\n")
+        self.drop("LICENSE.md")
+        self.drop("NOTICE.md")
+        self.git("remote", "set-url", "origin", "https://github.com/anyone/demo.git")
+
+    def test_any_owner_origin_and_a_licence_file_pass(self):
+        self.assertPasses("origin")
+        self.assertPasses("licence-notice")
+        self.git("remote", "set-url", "--push", "origin", "https://github.com/else/demo.git")
+        self.assertFails("origin")
+
+    def test_no_licence_file_fails(self):
+        self.drop("LICENSE")
+        self.assertFails("licence-notice")
+
+    def test_a_default_branch_other_than_main_passes(self):
+        self.git("checkout", "-q", "-b", "trunk")
+        self.assertFails("branch")
+        self.git("update-ref", "refs/remotes/origin/trunk", "HEAD")
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        self.assertPasses("branch")
+
+    def test_release_check_asks_only_for_a_licence_file(self):
+        import release_check
+        write(os.path.join(self.repo, "main.py"), "x = 1\n")
+        res = {n: ok for n, ok, _ in release_check.check(__import__("pathlib").Path(self.repo), "demo", False)}
+        self.assertTrue(res["licence: a LICENSE, LICENSE.md or LICENSE.txt file exists at the repo root"])
+        self.assertFalse([n for n in res if "PolyForm" in n or "Required Notice" in n or "copyright line" in n])
+
+    def test_release_check_house_rules_on_keeps_the_house_rules(self):
+        import release_check
+        with mock.patch.dict(os.environ, {"SHIP_RAIL_HOUSE_RULES": "1"}):
+            names = [n for n, _, _ in release_check.check(__import__("pathlib").Path(self.repo), "demo", False)]
+        self.assertIn("credit: copyright line at the top of every source file", names)
+        self.assertTrue([n for n in names if "PolyForm" in n])
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReceiptCmdQuoting(unittest.TestCase):
+    """A receipt build-kit-receipt wrote for verify.fullCmd matches it exactly, quotes and length included."""
+    def _w(self, argv):
+        import shlex as _s
+        return publish_gate._receipt_text(_s.join(argv))
+
+    def test_quoted_sh_command_matches(self):
+        full = "pytest tests/test_smoke.py -k 'smoke and fast'"
+        self.assertTrue(publish_gate._receipt_names(self._w(["/bin/sh", "-c", full]), full))
+
+    def test_plain_argv_matches(self):
+        self.assertTrue(publish_gate._receipt_names(self._w(["make", "test"]), "make test"))
+
+    def test_long_command_matches_after_the_writers_trim(self):
+        full = "make test && " + " && ".join("make t%d" % i for i in range(40))
+        self.assertTrue(publish_gate._receipt_names(self._w(["/bin/sh", "-c", full]), full))
+
+    def test_other_command_fails(self):
+        self.assertFalse(publish_gate._receipt_names(self._w(["true"]), "make test"))
+
+    def test_shell_quoting_difference_fails(self):
+        self.assertFalse(publish_gate._receipt_names(self._w(["/bin/sh", "-c", "echo 'a b'"]), "echo a b"))

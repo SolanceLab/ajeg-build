@@ -48,6 +48,7 @@ async function loadLocalAgentTypes(agentsDir) {
 }
 
 function isKnownAgentType(agentType, localAgents) {
+  if (agentType.startsWith('ajeg:')) return localAgents.has(agentType.slice(5));
   return BUILTIN_AGENT_TYPES.has(agentType)
     || PLUGIN_AGENT_TYPE_RE.test(agentType)
     || localAgents.has(agentType);
