@@ -5,7 +5,7 @@
 Tag-team works again, and every step costs less.
 
 **The fix**
-- The outside reviewer now gets the whole change inside its prompt, read from standard input, so it runs nothing. Since 22 Nov it had been told to build the diff itself with a command its read-only sandbox refuses, so it reviewed only part of each change (new files were missed) and runs went round extra laps. This also works on Windows, where Codex's read-only sandbox blocks every command (openai/codex#62670); not yet tested there. The same cause was found independently by Cygnus and ayakohi in relay-kit, who also pointed out the Windows limit. Thank you both.
+- The outside reviewer now gets the whole change inside its prompt, read from standard input, so it runs nothing. Since 22 Nov it had been told to build the diff itself with a command its read-only sandbox refuses, so it reviewed only part of each change (new files were missed) and runs went round extra laps. This also works on Windows, where Codex's read-only sandbox blocks every command (openai/codex#62670); not yet tested there. The same cause was found independently by Cygnus and ayakohi ([@ayakohi](https://github.com/ayakohi)) in relay-kit, who also pointed out the Windows limit. Thank you both.
 - When a change is too big for the prompt, the result says it was only partly reviewed and names the exact reviewed diff.
 - Paths with an apostrophe no longer break the review.
 
