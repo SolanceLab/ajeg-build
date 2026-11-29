@@ -30,7 +30,7 @@ SAMPLE = {
         {'label': 'E', 'tokens': 50, 'durationMs': 21000},
     ],
 }
-LINE = re.compile(r'^- \d{4}-\d{2}-\d{2} (?:[01]\d|2[0-3]):[0-5]\d · session: S · project: P · run tag-team GREEN · tokens 1234 · time 4m · top: A 900, B 500, C 300$')
+LINE = re.compile(r'^- \d{4}-\d{2}-\d{2} (?:[01]\d|2[0-3]):[0-5]\d · session: S · project: P · run tag-team GREEN · tokens 1234 · time 4m · top: A 900, B 500, C 300 · timetable: \S+\.md$')
 
 
 def run_main(text, *argv):
@@ -45,6 +45,10 @@ class RunCostTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.devlog = Path(self.temp.name) / 'DEVLOG.md'
+        self.state = Path(self.temp.name) / 'state'
+        patcher = mock.patch.dict(os.environ, {'XDG_STATE_HOME': str(self.state)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def record(self, text, workflow='tag-team'):
         return run_main(text, '--workflow', workflow, '--devlog', str(self.devlog), '--session', 'S', '--project', 'P')
@@ -85,6 +89,49 @@ class RunCostTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertFalse(self.devlog.exists())
 
+    def timetable_of(self, out):
+        return Path(re.search(r'timetable: (\S+)$', out.strip()).group(1))
+
+    def test_timetable_uses_duration_and_names_the_model(self):
+        data = {'totalTokens': 5, 'status': 'GREEN', 'workflowProgress': [
+            {'label': 'Code', 'model': 'sonnet', 'tokens': 5, 'durationMs': 90000}]}
+        code, out, err = self.record(json.dumps(data))
+        self.assertEqual(code, 0)
+        text = self.timetable_of(out).read_text()
+        self.assertRegex(text, r'\| Code \(sonnet\) \| 1\.5 \| 5 \| ')
+        self.assertIn('- Code (sonnet): 1.5 min', text)
+        self.assertIn('minutes unknown', text.splitlines()[0])
+
+    def test_timetable_rows_in_start_order_with_minutes(self):
+        base = 1_700_000_000_000
+        data = {'totalTokens': 30, 'status': 'GREEN', 'workflowProgress': [
+            {'label': 'late', 'tokens': 20, 'startedAt': base + 600000, 'lastProgressAt': base + 720000},
+            {'label': 'early', 'tokens': 10, 'startedAt': base, 'lastProgressAt': base + 90000},
+            {'phase': 'Code'}]}
+        code, out, err = self.record(json.dumps(data))
+        self.assertEqual(code, 0)
+        path = self.timetable_of(out)
+        self.assertTrue(str(path).startswith(str(self.state / 'build-kit' / 'runs' / 'P')))
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(path.parent).st_mode & 0o777, 0o700)
+        text = path.read_text()
+        self.assertTrue(text.startswith('# run tag-team GREEN · tokens 30 · minutes 12.0'))
+        rows = [l for l in text.splitlines() if ' | ' in l and not l.startswith('HH:MM')]
+        self.assertEqual(len(rows), 2)
+        self.assertRegex(rows[0], r'^\d\d:\d\d \| early \| 1\.5 \| 10 \| $')
+        self.assertRegex(rows[1], r'^\d\d:\d\d \| late \| 2\.0 \| 20 \| $')
+        self.assertIn('- late: 2.0 min', text.split('3 longest steps:')[1])
+        self.assertIn(' · timetable: %s' % path, self.devlog.read_text())
+
+    def test_timetable_missing_timings_say_unknown(self):
+        data = {'totalTokens': 5, 'workflowProgress': [{'label': 'x'}, {'label': 'y', 'tokens': 3, 'startedAt': 1_700_000_000_000}]}
+        code, out, err = self.record(json.dumps(data))
+        self.assertEqual(code, 0)
+        text = self.timetable_of(out).read_text()
+        self.assertIn('| y | unknown | 3 | ', text)
+        self.assertIn('unknown | x | unknown | unknown | ', text)
+        self.assertIn('minutes unknown', text)
+
     def run_cli(self, text, *extra):
         return subprocess.run([sys.executable, str(SCRIPT), '--workflow', 'verify', '--devlog', str(self.devlog),
                                '--session', 'S', '--project', 'P', *extra],
@@ -118,6 +165,7 @@ class LinkedDevlogRefused(unittest.TestCase):
             link = os.path.join(d, 'DEVLOG.md')
             os.symlink(real, link)
             r = subprocess.run([sys.executable, SCRIPT, '--workflow', 'tag-team', '--devlog', link],
+                               env={**os.environ, 'XDG_STATE_HOME': os.path.join(d, 'state')},
                                input='{"totalTokens": 5, "workflowProgress": []}', capture_output=True, text=True)
             self.assertEqual(r.returncode, 3)
             with open(real) as fh:

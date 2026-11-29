@@ -53,23 +53,37 @@ const SHARE_ASK = A.share_ask === true
 if (A.slug != null && typeof A.slug !== 'string') throw new Error('work-prep args.slug must be a string')
 if (A.goal != null && (typeof A.goal !== 'string' || A.goal.includes('\0'))) throw new Error('work-prep args.goal must be text')
 if (A.goalSource != null && (typeof A.goalSource !== 'string' || A.goalSource.includes('\0'))) throw new Error('work-prep args.goalSource must be text')
-const GOAL = typeof A.goal === 'string' ? A.goal.replace(/\s+/g, ' ').trim().slice(0, 300) : ''
+const GOAL = typeof A.goal === 'string' ? A.goal.replace(/\s+/g, ' ').trim().slice(0, 300).replace(/[\uD800-\uDBFF]$/, '') : ''
 if (!GOAL) {
   log('work-prep: no goal; stopped before any agent ran (run talk-first first)')
   return { status: 'NEEDS_GOAL', note: 'Run the talk-first skill first: sketch, one yes on the summary, then pass goal (and goalSource) to work-prep.', next: 'run ajeg:talk-first, then work-prep with goal' }
 }
 if (A.sketch != null && (typeof A.sketch !== 'string' || A.sketch.includes('\0'))) throw new Error('work-prep args.sketch must be text')
 const SKETCH = typeof A.sketch === 'string' && A.sketch.trim() ? A.sketch : ''  // kept verbatim: indentation and length are part of the approved design
-const GOAL_SOURCE = typeof A.goalSource === 'string' && A.goalSource.trim() ? A.goalSource.replace(/\s+/g, ' ').trim().slice(0, 120) : 'the user'
+const GOAL_SOURCE = typeof A.goalSource === 'string' && A.goalSource.trim() ? A.goalSource.replace(/\s+/g, ' ').trim().slice(0, 120).replace(/[\uD800-\uDBFF]$/, '') : 'the user'
 const EXPECTED_FIRST = `Goal: ${GOAL} (from: ${GOAL_SOURCE})`
 // Workflows run in an injected async-function scope, without module imports.
 // Read settings through the same runner boundary as the existing verify workflow.
 const settingsQuote = value => "'" + String(value).replaceAll("'", "'\\''") + "'"
 const settingsRepo = A.repo ?? '.'
 if (typeof settingsRepo !== 'string' || !settingsRepo.trim() || settingsRepo.includes('\0')) throw new Error('Invalid repo')
-const settingsResult = await agent(
-  `Run this exact Bash command and return {ok:true, config:<parsed JSON>} only on exit zero; return {ok:false, config:{}} on error.\n` +
-  `python3 -c ${settingsQuote(`import json,pathlib,sys
+// One read-only bookkeeping call at the start (cost: each runner call is a whole Claude agent). Its single command reads the
+// settings, the approved lessons and the hand-off setting; each part fails closed on its own. It changes no files: the run
+// folder is made and cleared by the clear-stale call below, only after every argument check has passed.
+// The slug, date and outDir checks need no settings, so they run first and the folder name is fixed here.
+const DATE = A.date
+if (!DATE) throw new Error('work-prep needs args.date (YYYY-MM-DD): workflow scripts cannot read the clock')
+// Date and model ids reach shell commands unquoted: accept only plain shapes.
+if (!/^(\d{4}-\d{2}-\d{2}|undated)$/.test(DATE)) throw new Error('work-prep args.date must look like 2026-11-08')
+if (A.outDir != null && (typeof A.outDir !== 'string' || !A.outDir.startsWith('/') || A.outDir.includes('\0'))) throw new Error('work-prep outDir must be an absolute path')
+// a private run (share_ask off, no slug given) names its folder by hash only, so no words of the ask reach a prompt through the path
+const cleanedSlug = (A.slug || (SHARE_ASK ? A.ask : 'prep')).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
+if (!cleanedSlug) throw new Error('work-prep needs a non-empty cleaned slug')
+let hash = 2166136261
+for (let i = 0; i < A.ask.length; i++) hash = Math.imul(hash ^ A.ask.charCodeAt(i), 16777619)
+const SLUG = `${cleanedSlug}-${(hash >>> 0).toString(16).padStart(8, '0')}`
+const TARGETS = ['frame.md', 'frame-public.md', 'research.md', 'mapping.md', 'plan.md', 'plan-judged.md', 'review.md', 'REPORT.md', 'handoff.md']
+const START_PY = String.raw`import json,os,pathlib,subprocess,sys
 repo=pathlib.Path(sys.argv[1]).resolve()
 p=repo/'.build-kit.json'
 if p.is_symlink(): raise ValueError('.build-kit.json must not be a symlink')
@@ -95,8 +109,23 @@ if decisions is not None or configured_decisions is not None:
  c['_decisions']=scoped_path(value,pathlib.Path(c['_workspace']),decisions is not None)
 if 'owner' in c: c['owner']=clean(c['owner'],200)
 c['_repo']=str(repo)
-print(json.dumps({k:c[k] for k in ('owner','_workspace','_decisions','_repo') if k in c}))`)} ${settingsQuote(settingsRepo)} ${settingsQuote(JSON.stringify({workspace:A.workspace,record:A.record}))}`,
-  {label:'work-prep:settings', phase:'Configure', agentType: 'ajeg:runner', model:'haiku', schema:{type:'object',required:['ok','config'],properties:{ok:{type:'boolean'},config:{type:'object'}}}})
+config={k:c[k] for k in ('owner','_workspace','_decisions','_repo') if k in c}
+res={'ok':True,'config':config}
+def run(cmd):
+ try:
+  r=subprocess.run(cmd,capture_output=True,text=True,timeout=120)
+  return r.returncode==0,r.stdout,r.stderr
+ except Exception as e:
+  return False,'',str(e)
+ok,out,err=run(['build-kit-lessons','--file',str(repo)+'/LESSONS.md','approved'])
+res['lessons']={'ok':ok,'text':out}
+ok,out,err=run(['build-kit-handoff','get'])
+res['handoff']={'ok':ok,'text':out,'reason':err[:300]}
+print(json.dumps(res))`
+const settingsResult = await agent(
+  `Run this exact Bash command and return its printed JSON object unchanged as the result; return {ok:false, config:{}} on error (non-zero exit).\n` +
+  `python3 -c ${settingsQuote(START_PY)} ${settingsQuote(settingsRepo)} ${settingsQuote(JSON.stringify({workspace:A.workspace,record:A.record}))}`,
+  {label:'work-prep:settings', phase:'Configure', agentType: 'ajeg:runner', model:'haiku', schema:{type:'object',required:['ok','config'],properties:{ok:{type:'boolean'},config:{type:'object'},lessons:{type:'object',properties:{ok:{type:'boolean'},text:{type:'string'}}},handoff:{type:'object',properties:{ok:{type:'boolean'},text:{type:'string'},reason:{type:'string'}}}}}})
 if (!settingsResult?.ok || !settingsResult.config || typeof settingsResult.config !== 'object' || Array.isArray(settingsResult.config)) throw new Error('Could not read build settings')
 const settings = settingsResult.config
 if (!settings.record || typeof settings.record !== 'object' || Array.isArray(settings.record)) {
@@ -121,16 +150,6 @@ const RECORDS = A.records ?? (DECISIONS ? [DECISIONS] : [])
 if (!Array.isArray(RECORDS) || !RECORDS.every(p => typeof p === 'string' && p.trim() && !p.includes('\0'))) throw new Error('records must be a list of paths')
 const OUT_DIR = A.outDir ?? `${WS}/specs`
 if (typeof OUT_DIR !== 'string' || !OUT_DIR.startsWith('/') || OUT_DIR.includes('\0')) throw new Error('work-prep outDir must be an absolute path')
-const DATE = A.date
-if (!DATE) throw new Error('work-prep needs args.date (YYYY-MM-DD): workflow scripts cannot read the clock')
-// Date and model ids reach shell commands unquoted: accept only plain shapes.
-if (!/^(\d{4}-\d{2}-\d{2}|undated)$/.test(DATE)) throw new Error('work-prep args.date must look like 2026-11-08')
-// a private run (share_ask off, no slug given) names its folder by hash only, so no words of the ask reach a prompt through the path
-const cleanedSlug = (A.slug || (SHARE_ASK ? A.ask : 'prep')).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
-if (!cleanedSlug) throw new Error('work-prep needs a non-empty cleaned slug')
-let hash = 2166136261
-for (let i = 0; i < A.ask.length; i++) hash = Math.imul(hash ^ A.ask.charCodeAt(i), 16777619)
-const SLUG = `${cleanedSlug}-${(hash >>> 0).toString(16).padStart(8, '0')}`
 const DIR = `${OUT_DIR}/${DATE}-${SLUG}`
 const F = (n) => `${DIR}/${n}.md`
 
@@ -182,7 +201,7 @@ const skipped = []    // {step, entry, status, note}
 
 const shq = (value) => "'" + String(value).replaceAll("'", "'\\''") + "'"
 
-let lessons = ''  // approved lessons from the project's LESSONS.md; filled before the plan step, empty when none
+let lessons = settingsResult.lessons && settingsResult.lessons.ok === true && typeof settingsResult.lessons.text === 'string' ? settingsResult.lessons.text.trim() : ''  // approved lessons from the project's LESSONS.md, read by the start call; empty when none
 const LESSONS_CAP = 4000
 
 const SIGNS =
@@ -271,12 +290,36 @@ const WHO = A.asked_by === 'agent'
   ? `The ask is the agent's wording (a test or self-raised item), not ${OWNER}'s; label it that way.`
   : `The ask is ${OWNER}'s, verbatim. Session context is the agent's summary; check its claims rather than attributing them to ${OWNER}.`
 
-// Clear files from an earlier run of this folder so no phase reads stale output.
-const TARGETS = ['frame.md', 'frame-public.md', 'research.md', 'mapping.md', 'plan.md', 'plan-judged.md', 'review.md', 'REPORT.md', 'handoff.md']
+// Clear files from an earlier run of this folder so no phase reads stale output. This runs only now, after every argument
+// check above has passed, so a bad call cannot erase a previous run. One command does it; no model retypes the ask.
+const CLEAR_PY = String.raw`import json,os,sys
+b=json.loads(sys.argv[1])
+d=b['dir']
+try:
+ os.umask(0o77)
+ os.makedirs(d,mode=0o700,exist_ok=True)
+ os.chmod(d,0o700)
+ ask=b['ask'].encode('utf-8')
+ ap=os.path.join(d,'ASK.txt')
+ prev=open(ap,'rb').read() if os.path.lexists(ap) else None
+ if prev is not None and prev!=ask:
+  res={'remaining':[],'owner_mismatch':True}
+ else:
+  for n in os.listdir(d):
+   if n in b['targets'] or n.endswith('.raw'):
+    if not os.path.isdir(os.path.join(d,n)) or os.path.islink(os.path.join(d,n)): os.unlink(os.path.join(d,n))
+  if prev is None:
+   fd=os.open(ap,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+   with os.fdopen(fd,'wb') as f: f.write(ask)
+  res={'remaining':[n for n in os.listdir(d) if n in b['targets'] or n.endswith('.raw')],'owner_mismatch':False}
+except Exception:
+ sys.exit(1)
+print(json.dumps(res))`
 let cleanup = null
 try {
   cleanup = await agent(
-    `Create the private output directory: umask 077 && mkdir -p ${shq(DIR)} && chmod 700 ${shq(DIR)}. Run: mktemp ${shq(DIR + '/.ask-incoming.XXXXXX')} and use the path it prints as INCOMING (one per run, so two runs never share it). Read INCOMING with the Read tool first, then use the Write tool to write the exact current ask below to INCOMING, byte for byte, without adding a newline. The ask is encoded as a JSON string: ${JSON.stringify(A.ask)}. Then FIRST compare ${shq(DIR + '/ASK.txt')}, if it exists, with INCOMING using cmp. If they differ, delete nothing, return owner_mismatch: true and remaining: []. If they match or ASK.txt is absent, run rm -f ${TARGETS.map((t) => shq(DIR + '/' + t)).join(' ')} and find ${shq(DIR)} -maxdepth 1 -name '*.raw' -delete, then copy INCOMING to ${shq(DIR + '/ASK.txt')}. Remove INCOMING in every case before you answer. Run ls -a on ${shq(DIR)} and return in remaining every target file still present (including any .raw file), with owner_mismatch: false. If any command fails, do not return an empty list.`,
+    `Run this exact Bash command and return its printed JSON object unchanged as the result.\n` +
+    `python3 -c ${shq(CLEAR_PY)} ${shq(JSON.stringify({ dir: DIR, ask: A.ask, targets: TARGETS }))}`,
     { label: 'clear-stale', phase: 'Frame', agentType: 'ajeg:runner', model: 'haiku', schema: { type: 'object', required: ['remaining', 'owner_mismatch'], properties: { remaining: { type: 'array', items: { type: 'string' } }, owner_mismatch: { type: 'boolean' } } } })
 } catch (e) { log(`cleanup: ${String(e && e.message || e)}`) }
 if (cleanup && cleanup.owner_mismatch === true) {
@@ -327,14 +370,6 @@ const mapping = await runStep('mapping',
 
 // ---- Phase 4: plan (write -> review -> judge) ------------------------------------------------
 phase('Plan')
-const LESSONS_REPO = settings._repo
-if (typeof LESSONS_REPO === 'string' && LESSONS_REPO.startsWith('/') && !LESSONS_REPO.includes('\0')) {
-  try {
-    const got = await agent(`Run exactly this command and nothing else, and return its standard output unchanged in text (empty string when it prints nothing; ok false when it fails): build-kit-lessons --file ${shq(LESSONS_REPO + '/LESSONS.md')} approved`,
-      { label: 'lessons', phase: 'Plan', agentType: 'ajeg:runner', model: 'haiku', schema: { type: 'object', required: ['ok', 'text'], properties: { ok: { type: 'boolean' }, text: { type: 'string' } } } })
-    if (got && got.ok === true && typeof got.text === 'string' && got.text.trim()) lessons = got.text.trim()
-  } catch (e) { log(`lessons: ${String(e && e.message || e)}`) }
-}
 const planW = await runStep('plan',
   `WRITE the plan for ${OWNER}. Read {FRAME}, ${F('research')} and ${F('mapping')} (any may be missing: say so in the plan and label the affected claims as guesses). ` +
   `Write plain words, outcome first, short, markdown: "# Plan", "## What you asked" ({ASKRULE}) and "## What's underneath" (root problem), ` +
@@ -396,13 +431,9 @@ if (reviewed.ok) {
 // ---- Handoff --------------------------------------------------------------------------------
 phase('Handoff')
 const handoffIssues = []
-let handoffWritten = false, needsHandoff = null, handoffShape = null
+let handoffWritten = false, needsHandoff = null, handoffShape = null, handoffCheck = null
 {
-  let setting = null
-  try {
-    setting = await agent(`Run exactly this command and nothing else: build-kit-handoff get. Return its standard output unchanged in text, ok false when it exits non-zero, and its standard error (first 300 characters) in reason.`,
-      { label: 'handoff:setting', phase: 'Handoff', agentType: 'ajeg:runner', model: 'haiku', schema: { type: 'object', required: ['ok', 'text', 'reason'], properties: { ok: { type: 'boolean' }, text: { type: 'string' }, reason: { type: 'string' } } } })
-  } catch (e) { log(`handoff setting: ${String(e && e.message || e)}`) }
+  const setting = settingsResult.handoff && typeof settingsResult.handoff === 'object' ? settingsResult.handoff : null  // read by the start call
   if (!setting || setting.ok !== true || typeof setting.text !== 'string') {
     const why = setting && typeof setting.reason === 'string' && setting.reason.trim() ? ` (${setting.reason.replace(/\s+/g, ' ').trim().slice(0, 300)})` : ''
     needsHandoff = `HANDOFF_SHAPE_CHECK_FAILED: build-kit-handoff get refused or did not run${why}; fix it with build-kit-handoff set, then run work-prep again`
@@ -419,21 +450,14 @@ let handoffWritten = false, needsHandoff = null, handoffShape = null
       const notes = typeof h.notes === 'string' && h.notes.trim() ? ` The user said they like: ${h.notes.replace(/\s+/g, ' ').trim().slice(0, 400)}` : ''
       handoffShape = h.shape
       const wrote = await runStep('handoff',
-        `WRITE the hand-off for ${OWNER}. Read the template (${ref}), ${F('plan')}, ${F('frame')} and ${F('review')}. Follow the template's structure and limits. The first line of your file must be exactly: ${EXPECTED_FIRST}. Plain words, outcome first. Change nothing in plan.md.${notes}`,
+        `WRITE the hand-off for ${OWNER}. Read the template (${ref}), ${F('plan')}, ${F('frame')} and ${F('review')}. Follow the template's structure and limits. Line 1 of your file is the goal line: write exactly ${EXPECTED_FIRST} there (a command resets it to this exact text afterwards), put no other words on line 1, and start the body on line 2. Plain words, outcome first. Change nothing in plan.md.${notes}`,
         F('handoff'), undefined,
         SKETCH ? `\nThe approved sketch is below between the markers; where the template calls for the sketch, copy it exactly and do not redraw it.\n<<<SKETCH\n${SKETCH}\nSKETCH>>>` : '')
       if (!wrote.ok) {
         handoffIssues.push('handoff.md was not written by any surface.')
       } else {
-        let check = null
-        try {
-          check = await agent(`Run head -1 ${shq(F('handoff'))} and return that first line (empty string if the file is missing). Also run cat on that file and return the whole file as text (empty if missing). Also run tail -n +2 ${shq(F('handoff'))} | grep -c '[^[:space:]]' and return that count as bodyLines (0 if the file is missing).`,
-            { label: 'handoff:verify', phase: 'Handoff', agentType: 'ajeg:runner', model: 'haiku', schema: { type: 'object', required: ['firstLine', 'bodyLines', 'text'], properties: { firstLine: { type: 'string' }, bodyLines: { type: 'number' }, text: { type: 'string' } } } })
-        } catch (e) { log(`handoff verify: ${String(e && e.message || e)}`) }
-        if (!(check && typeof check.firstLine === 'string' && check.firstLine.trim() === EXPECTED_FIRST)) handoffIssues.push('handoff.md first line must be exactly: ' + EXPECTED_FIRST)
-        else if (!(check.bodyLines > 0)) handoffIssues.push('handoff.md has a header but no body.')
-        else if (h.shape === 'sketch-and-plan' && SKETCH && !(typeof check.text === 'string' && check.text.replace(/\r\n/g, '\n').includes(SKETCH.replace(/\r\n/g, '\n').trimEnd()))) handoffIssues.push('handoff.md must contain the approved sketch exactly as given.')
-        else handoffWritten = true
+        // The end call sets line 1 by command, then runs the checks; the sketch check only applies to this shape.
+        handoffCheck = { shape: h.shape, sketch: h.shape === 'sketch-and-plan' && SKETCH ? SKETCH : null }
       }
     } else {
       needsHandoff = 'HANDOFF_SHAPE_UNSET: ask the user once which hand-off shape they want (build-kit-handoff shapes), record it with build-kit-handoff set --shape <name> --who <name> --words <their words>, and run work-prep again; the plan is returned as written.'
@@ -444,7 +468,9 @@ let handoffWritten = false, needsHandoff = null, handoffShape = null
 // ---- Report ---------------------------------------------------------------------------------
 phase('Report')
 const lo = [...loggedOut]
-const lines = [
+// The Hand-off line is the one part of the report that depends on the end call's own hand-off checks, so the report is
+// passed in two halves and the command writes the line between them.
+const reportHead = [
   `# work-prep REPORT`,
   ``,
   `Ask: ${A.ask.replace(/\s+/g, ' ').slice(0, 300)}`,
@@ -459,7 +485,9 @@ const lines = [
   ...(skipped.length ? skipped.map((s) => `- ${s.step}: ${s.entry} -> ${s.status}: ${s.note}`) : ['- none']),
   ``,
   `## Hand-off`,
-  `- ${handoffWritten ? `written (${handoffShape})` : handoffIssues.length ? `failed${handoffShape ? ` (${handoffShape})` : ''}: ${handoffIssues.join(' ')}` : 'skipped: shape unset or not checked'}`,
+  ``,
+].join('\n')
+const reportTail = [
   ``,
   `## Surfaces logged out`,
   ...(lo.length ? lo.map((s) => `- ${s}`) : ['- none']),
@@ -468,20 +496,101 @@ const lines = [
   ``,
   `## Tokens`,
   `Claude steps are billed to this session's workflow count; outside models report on their own subscriptions. Per-step counts: not captured by this workflow.`,
-]
-const REPORT = lines.join('\n')
-try {
-  await agent(
-    `Write exactly the text between the markers to ${F('REPORT')} with the Write tool, character for character, and do nothing else. Writing this file is the step itself: write it with the Write tool, never return its text instead.\n<<<BEGIN\n${REPORT}\nEND>>>`,
-    { label: 'report', phase: 'Report', agentType: 'ajeg:runner', model: 'haiku' })
-} catch (e) { log(`report: ${String(e && e.message || e)}`) }
+].join('\n')
+const handoffLine = `- ${handoffIssues.length ? `failed${handoffShape ? ` (${handoffShape})` : ''}: ${handoffIssues.join(' ')}` : 'skipped: shape unset or not checked'}`
 
+// One bookkeeping call at the end (each runner call is a whole Claude agent): its single command sets the hand-off goal line
+// and checks the hand-off, writes REPORT.md (checked, one retry), and checks plan.md, review.md and REPORT.md (the written report is read back and must equal the text sent).
+const END_PY = String.raw`import base64,json,os,stat,sys,tempfile
+a=json.loads(sys.argv[1])
+d=a['dir']
+expected=base64.b64decode(a['expectedFirstB64']).decode('utf-8')
+def path(n): return os.path.join(d,n)
+def opn(n):
+ fd=os.open(path(n),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+ if not stat.S_ISREG(os.fstat(fd).st_mode):
+  os.close(fd)
+  raise OSError('not a regular file')
+ return fd
+def size(n):
+ try:
+  fd=opn(n)
+  try: return os.fstat(fd).st_size
+  finally: os.close(fd)
+ except OSError: return 0
+def read(n):
+ fd=opn(n)
+ with os.fdopen(fd,encoding='utf-8',errors='replace') as f: return f.read()
+def first(n):
+ try: return read(n).split(chr(10),1)[0].strip()
+ except OSError: return ''
+res={'handoff':None}
+line=a['handoffLine']
+h=a.get('handoff')
+if h:
+ written=False
+ issue='handoff.md first line must be exactly: '+expected
+ try:
+  t=read('handoff.md')
+  if t.strip():
+   rest=t.split(chr(10),1)[1] if chr(10) in t else ''
+   t=expected+chr(10)+rest
+   fd,tmp=tempfile.mkstemp(dir=d,prefix='.handoff-')
+   try:
+    with os.fdopen(fd,'w',encoding='utf-8') as f: f.write(t)
+    os.replace(tmp,path('handoff.md'))
+   except BaseException:
+    try: os.unlink(tmp)
+    except OSError: pass
+    raise
+   body=sum(1 for l in rest.split(chr(10)) if l.strip())
+   if first('handoff.md')!=expected: pass
+   elif body<=0: issue='handoff.md has a header but no body.'
+   elif h.get('sketch') and h['sketch'].replace(chr(13)+chr(10),chr(10)).rstrip() not in t.replace(chr(13)+chr(10),chr(10)): issue='handoff.md must contain the approved sketch exactly as given.'
+   else: issue=''; written=True
+ except OSError: pass
+ res['handoff']={'written':written,'issue':issue}
+ line='- written ('+h['shape']+')' if written else '- failed ('+h['shape']+'): '+issue
+report=a['head']+line+chr(10)+a['tail']
+ok=False
+for attempt in range(2):
+ try:
+  try: os.unlink(path('REPORT.md'))
+  except FileNotFoundError: pass
+  fd=os.open(path('REPORT.md'),os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+  with os.fdopen(fd,'w',encoding='utf-8') as f: f.write(report)
+  ok=read('REPORT.md')==report
+ except OSError: ok=False
+ if ok: break
+res['reportOk']=ok
+res['reportBytes']=size('REPORT.md') if ok else 0
+res['reportFirst']=first('REPORT.md') if ok else ''
+res['firstLine']=first('plan.md')
+res['reviewNonempty']=size('review.md')>0
+print(json.dumps(res))`
+// UTF-8 base64 in plain JS: the workflow scope has no imports, so no Buffer is assumed.
+const b64 = (text) => {
+  const bytes = unescape(encodeURIComponent(text)), chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = (bytes.charCodeAt(i) << 16) | ((bytes.charCodeAt(i + 1) || 0) << 8) | (bytes.charCodeAt(i + 2) || 0)
+    out += chars[n >> 18 & 63] + chars[n >> 12 & 63] + (i + 1 < bytes.length ? chars[n >> 6 & 63] : '=') + (i + 2 < bytes.length ? chars[n & 63] : '=')
+  }
+  return out
+}
 let verification = null
 try {
   verification = await agent(
-    `Run head -1 ${shq(F('plan'))}, test -s ${shq(F('review'))}, and wc -c ${shq(F('REPORT'))}. Return the first line, whether review.md is non-empty, and the report byte count (0 if missing or unreadable).`,
-    { label: 'verify-report', phase: 'Report', agentType: 'ajeg:runner', model: 'haiku', schema: { type: 'object', required: ['firstLine', 'reviewNonempty', 'reportBytes'], properties: { firstLine: { type: 'string' }, reviewNonempty: { type: 'boolean' }, reportBytes: { type: 'number' } } } })
+    `Run this exact Bash command and return its printed JSON object unchanged as the result.\n` +
+    `python3 -c ${shq(END_PY)} ${shq(JSON.stringify({ dir: DIR, expectedFirstB64: b64(EXPECTED_FIRST), handoff: handoffCheck, head: reportHead, tail: reportTail, handoffLine }))}`,
+    { label: 'work-prep:finish', phase: 'Report', agentType: 'ajeg:runner', model: 'haiku', schema: { type: 'object', required: ['firstLine', 'reviewNonempty', 'reportBytes', 'reportOk', 'reportFirst'], properties: { reportFirst: { type: 'string' }, firstLine: { type: 'string' }, reviewNonempty: { type: 'boolean' }, reportBytes: { type: 'number' }, reportOk: { type: 'boolean' }, handoff: { type: ['object', 'null'], properties: { written: { type: 'boolean' }, issue: { type: 'string' } } } } } })
 } catch (e) { log(`verification: ${String(e && e.message || e)}`) }
+if (handoffCheck) {
+  if (verification && verification.handoff && typeof verification.handoff === 'object') {
+    if (verification.handoff.written === true) handoffWritten = true
+    else handoffIssues.push(verification.handoff.issue || 'handoff.md check failed.')
+  } else handoffIssues.push('Could not verify handoff.md.')
+}
 const issues = []
 issues.push(...handoffIssues)
 if (!verification) issues.push('Could not verify plan, review, and report files.')
@@ -490,7 +599,7 @@ else {
   if (!firstLine.length) issues.push('plan.md is missing or empty.')
   if (!reviewed.ok && firstLine !== UNREVIEWED_LINE) issues.push('UNREVIEWED marker is missing from the first line of plan.md.')
   if (verification.reviewNonempty !== true) issues.push('review.md is missing or empty.')
-  if (!(verification.reportBytes > 0)) issues.push('REPORT.md is missing or empty.')
+  if (verification.reportOk !== true || !(verification.reportBytes > 0) || verification.reportFirst !== '# work-prep REPORT') issues.push('REPORT.md is missing, empty or failed its write check.')
 }
 
 log(FIRST)

@@ -651,6 +651,21 @@ def bundle_codex_file(repo, pub, present, problem, server_rel):
     return True, server_rel, block or None
 
 
+def _strip_fences(text):
+    """Drop fenced code blocks: a fence closes only on the same character, at least as long, nothing after it."""
+    out, fence = [], None
+    for line in text.splitlines():
+        m = re.match(r" {0,3}(`{3,}|~{3,})", line)
+        if fence is None:
+            if m:
+                fence = m.group(1)
+                continue
+            out.append(line)
+        elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not line.strip()[len(m.group(1)):].strip():
+            fence = None
+    return "\n".join(out)
+
+
 def check(repo, room, launch):
     results = []
     pub = published(repo)
@@ -806,6 +821,22 @@ def check(repo, room, launch):
     found = [h[3:].strip() for h in lines if h.startswith("## ")]
     order = [h for h in found if h in sections]
     rule("readme: the standard sections, in order", order == sections, " → ".join(found))
+    # an optional "New in" line must name the version being released; no line passes
+    prose = _strip_fences(readme)  # fences first: a literal <!-- inside a code example must not hide a real callout
+    prose = re.sub(r"<!--.*?-->", "", prose, flags=re.S)
+    said = re.findall(r"^ {0,3}>[ \t]*🆕\ufe0f? \*\*New in (\S+?):\*\*", prose, re.M)
+    cl_ver = None
+    for line in (read(repo / "CHANGELOG.md") or "").splitlines():
+        hm = HEADING.match(line)
+        if hm and not re.fullmatch(r"\[?unreleased\]?", line[hm.end():].strip(), re.I):
+            tok = SEMVER_TOKEN.search(re.sub(r"\]\([^)]*\)", "]", line[hm.end():]))
+            cl_ver = tok.group(1) if tok else None
+            if cl_ver:
+                break
+    release_ver = cl_ver or (pj.get("version") if isinstance(pj.get("version"), str) else None)
+    stale = [v for v in said if re.sub(r"^[vV]", "", v) != release_ver]
+    rule('readme: "New in" line matches the version', not stale,
+         f"README says {', '.join(stale)}, release is {release_ver}" if stale else "")
     if shape == 2:
         # HTML comments do not render, so they never count toward the picture or the install command
         readme = re.sub(r"<!--.*?-->", "", readme, flags=re.S)

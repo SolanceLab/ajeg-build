@@ -8,7 +8,9 @@ A workflow cannot read its own cost; the harness hands the real totals to the ca
 This reads that result (the object with totalTokens and workflowProgress, bare or wrapped in text)
 and puts one line directly under the `<!-- work-map: newest first -->` anchor of the DEVLOG:
 
-  - YYYY-MM-DD HH:MM · session: S · project: P · run <workflow> <status> · tokens N · time Mm · top: <label> N, ...
+  - YYYY-MM-DD HH:MM · session: S · project: P · run <workflow> <status> · tokens N · time Mm · top: <label> N, ... · timetable: <path>
+
+It also writes a per-step timetable outside any repo, under ${XDG_STATE_HOME:-~/.local/state}/build-kit/runs/<project>/.
 
 Missing fields are written as "unknown" with a note on stderr (exit 0). No JSON at all: exit 2,
 nothing written. A DEVLOG that cannot be written: exit 3. Never stages or commits.
@@ -110,6 +112,67 @@ def run_line(when, session, project, workflow, data):
         clean(resolve_status(data), 'unknown'), total, minutes, top)
 
 
+def safe_name(value):
+    out = ''.join(c if c.isalnum() or c in '-_.' else '-' for c in str(value)).strip('.-')
+    return out[:80] or 'unknown'
+
+
+def step_minutes(p):
+    a, b = p.get('startedAt'), p.get('lastProgressAt')
+    if num(a) and num(b) and b >= a:
+        return (b - a) / 60000
+    d = p.get('durationMs')  # some results carry only the duration
+    return d / 60000 if num(d) and d >= 0 else None
+
+
+def timetable_text(workflow, data, total):
+    prog = data.get('workflowProgress')
+    # an entry with neither a label nor a start time is not a step (phase markers and the like): leave it out
+    steps = [p for p in prog if isinstance(p, dict) and (p.get('label') or num(p.get('startedAt')))] if isinstance(prog, list) else []
+    steps.sort(key=lambda p: (not num(p.get('startedAt')), p.get('startedAt') if num(p.get('startedAt')) else 0))
+    starts = [p['startedAt'] for p in steps if num(p.get('startedAt'))]
+    ends = [p['lastProgressAt'] for p in steps if num(p.get('lastProgressAt'))]
+    # wall-clock: first start to last finish, so steps that ran side by side are not counted twice
+    total_min = '%.1f' % ((max(ends) - min(starts)) / 60000) if starts and ends and max(ends) >= min(starts) else 'unknown'
+    rows, timed = [], []
+    for p in steps:
+        label = clean(p.get('label') or p.get('model'), 'step')
+        if p.get('label') and p.get('model'):
+            label = '%s (%s)' % (label, clean(p.get('model'), ''))  # who ran it
+        st = p.get('startedAt')
+        clock = datetime.datetime.fromtimestamp(st / 1000).strftime('%H:%M') if num(st) else 'unknown'
+        m = step_minutes(p)
+        mcell = '%.1f' % m if m is not None else 'unknown'
+        tcell = str(p['tokens']) if num(p.get('tokens')) else 'unknown'
+        rows.append('%s | %s | %s | %s | ' % (clock, label, mcell, tcell))
+        if m is not None:
+            timed.append((m, label))
+    longest = ['- %s: %.1f min' % (l, m) for m, l in sorted(timed, key=lambda t: -t[0])[:3]] or ['- none (no step timings)']
+    return '\n'.join(['# run %s %s · tokens %s · minutes %s' % (clean(workflow, 'unknown'), clean(resolve_status(data), 'unknown'), total, total_min),
+                      '', 'HH:MM | step | minutes | tokens | ', *rows, '', '3 longest steps:', *longest, ''])
+
+
+def write_timetable(project, workflow, data, now):
+    """Write the per-step timetable outside any repo; return its path."""
+    state = os.environ.get('XDG_STATE_HOME') or os.path.join(os.path.expanduser('~'), '.local', 'state')
+    folder = os.path.join(state, 'build-kit', 'runs', safe_name(project))
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    total = data.get('totalTokens')
+    text = timetable_text(workflow, data, total if num(total) else 'unknown')
+    stem = '%s-%s' % (now.strftime('%Y-%m-%d-%H%M'), safe_name(workflow))
+    n = 0
+    while True:
+        path = os.path.join(folder, '%s%s.md' % (stem, '' if n == 0 else '-%d' % n))
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            break
+        except FileExistsError:
+            n += 1
+    with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+        fh.write(text)
+    return path
+
+
 def append_line(devlog, line, project):
     """Place the line under the work-map anchor, like build-kit-receipt does."""
     target = os.path.abspath(devlog)
@@ -176,7 +239,12 @@ def main(argv=None):
     project = args.project or os.path.basename(top or base)
     devlog = os.path.abspath(args.devlog) if args.devlog else os.path.join(top or base, 'DEVLOG.md')
     session = args.session or os.environ.get('BUILD_KIT_SESSION') or os.environ.get('WORK_MAP_SESSION')
-    line = run_line(datetime.datetime.now().strftime('%Y-%m-%d %H:%M'), session, project, args.workflow, data)
+    now = datetime.datetime.now()
+    line = run_line(now.strftime('%Y-%m-%d %H:%M'), session, project, args.workflow, data)
+    try:
+        line += ' · timetable: %s' % write_timetable(project, args.workflow, data, now)
+    except OSError as err:
+        print('build-kit-runcost: timetable not written: %s' % err, file=sys.stderr)
     try:
         append_line(devlog, line, project)
     except (OSError, ValueError) as err:

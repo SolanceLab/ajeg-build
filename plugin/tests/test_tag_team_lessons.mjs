@@ -95,3 +95,60 @@ test('a regression in the full-suite retry halts instead of cycling',async()=>{
   assert.equal(result.status,'HALT_REGRESSION');
   assert.deepEqual(result.report.failures,['B']);
 });
+
+test('the coder prompt says how to wait for tests and to run only the quick ones',async()=>{
+  const {calls}=await run({...base,quickTestCmd:'npm run fast'},replies());
+  const p=prompt(calls,'code:c1');
+  for(const re of [/Never poll for a run with/,/pgrep -f/,/pid=\$!; wait \$pid/,/foreground/,/exit code/,/run ONLY the quick tests, `npm run fast`/,/never run the full suite `npm run full`/]) assert.match(p,re);
+});
+
+test('without a quick command the coder still gets the waiting rule',async()=>{
+  const {calls}=await run(base,replies());
+  const p=prompt(calls,'code:c1');
+  assert.match(p,/pgrep -f/);
+  assert.match(p,/wait \$pid/);
+  assert.match(p,/Run only the test command `npm run full`/);
+});
+
+test('the review and final-test prompts carry the waiting rule',async()=>{
+  const {calls}=await run({...base,quickTestCmd:'npm run fast'},replies());
+  assert.match(prompt(calls,'review:c1'),/pgrep -f/);
+  assert.match(prompt(calls,'final-tests'),/pgrep -f/);
+});
+test('default maxCycles is 2 and an explicit maxCycles still overrides',async()=>{
+  const bad=review({allGreen:false,exitCode:1,failures:['t'],blockingFindings:['b']});
+  const d=await run(base,replies({reviews:[bad]}));
+  assert.equal(d.result.status,'MAX_CYCLES');
+  assert.equal(d.calls.filter(c=>c.label.startsWith('code:c')).length,2);
+  const o=await run({...base,maxCycles:3},replies({reviews:[bad]}));
+  assert.equal(o.calls.filter(c=>c.label.startsWith('code:c')).length,3);
+});
+test('first and later review prompts carry the four criteria and never make style blocking',async()=>{
+  const {calls}=await run({...base,maxCycles:3},replies({reviews:[review({allGreen:false,exitCode:1,failures:['t'],blockingFindings:['X']}),review()]}));
+  const r1=prompt(calls,'review:c1'),r2=prompt(calls,'review:c2');
+  assert.match(r1,/ONLY defects that would make the change wrong in normal use, break what the approved plan promised, lose data, or open a security hole/);
+  assert.match(r1,/suggestions \(noted, not built\)/);
+  assert.match(r2,/four real-use criteria \(wrong in normal use, breaks what the approved plan promised, loses data, opens a security hole/);
+  for(const r of [r1,r2]){
+    assert.ok(!/BLOCKING/.test(r.replace(/blockingFindings/g,'')));
+    assert.match(r,/suggestions, never blockers|never blockers/);
+  }
+});
+test('the cycle-2 coder fallback lists changed files from the baseline snapshot diff',async()=>{
+  const {calls}=await run(base,replies({reviews:[review({allGreen:false,exitCode:1,failures:['t'],blockingFindings:['X']}),review()]}));
+  const c2=prompt(calls,'code:c2');
+  assert.ok(c2.includes('--name-only'));
+  assert.ok(c2.includes(`diff ${'b'.repeat(40)} "$current" --name-only`));
+  assert.ok(!c2.includes('diff --stat'));
+});
+test('a cycle-2 coder gets the work so far and fixes only the findings',async()=>{
+  const tree='c'.repeat(40);
+  const {calls}=await run(base,replies({reviews:[review({allGreen:false,exitCode:1,failures:['t'],blockingFindings:['FIRST-PROBLEM'],reviewedTree:tree}),review()]}));
+  const c1=prompt(calls,'code:c1'),c2=prompt(calls,'code:c2');
+  assert.ok(!c1.includes('not starting from zero'));
+  assert.ok(c2.includes('FIRST-PROBLEM'));
+  assert.ok(c2.includes(`diff ${'b'.repeat(40)} ${tree} | head -c 40000`));
+  assert.match(c2,/Start from the files named in the findings and that diff/);
+  assert.match(c2,/read what is needed to diagnose the reported failures \(the failing tests and the code they call\), but edit only what the findings and failures call for/);
+  assert.match(c2,/do not re-read or re-plan the rest of the project/);
+});

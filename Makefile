@@ -1,6 +1,6 @@
 test:
 	python3 -W ignore -m unittest discover -s tests -p 'test_*.py'
-	cd plugin/skills/ship-rail && python3 -W ignore -m unittest test_publish_gate test_install_sign_hook test_global_sign_hook test_sole_author
+	python3 tests/run_parallel.py plugin/skills/ship-rail test_publish_gate test_install_sign_hook test_global_sign_hook test_sole_author
 	python3 -c "import json; [json.load(open(p)) for p in ('plugin/hooks/hooks.json','plugin/.claude-plugin/plugin.json')]"
 
 # CI machines run as a generic user (GitHub: runner), which is no owner name

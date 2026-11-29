@@ -22,7 +22,7 @@ Made by House of Solance · free for noncommercial use · credit required
 
 Ajeg walks your AI through anything that ends up in a repo or in front of people, in seven steps, with a reviewer from another company checking the work before it ships.
 
-> 🆕 **New in 0.8.2:** Prep asks for the goal before it starts, and Ajeg is for pages and documents too, not only code.
+> 🆕 **New in 0.8.4:** Builds are faster and lighter: tag-team does at most two laps and only real problems send work back, coders run quick tests and wait on them properly, Prep uses half the helpers, and every run leaves a step-by-step timetable. All changes: [changelog](CHANGELOG.md).
 
 <table>
 <tr>

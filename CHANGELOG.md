@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.8.4
+
+Faster, lighter builds.
+
+**Faster builds**
+- Tag-team goes round at most twice by default (it was four times); pass `maxCycles` to change it.
+- Reviewers send work back only for real problems: wrong in normal use, breaking what the plan promised, losing data, or a security hole. Rare edge cases, hardening ideas, extra tests and style are noted, not built.
+- A later lap's coder gets the work so far (the diff, capped at about 40 KB) and fixes only what the reviewer found, instead of re-reading the whole project. It may still read the failing tests and the code they call.
+- Coders run only the quick tests during a lap and wait on them correctly (foreground, exit code read directly, never a `pgrep -f` poll); the workflow runs the full suite once before GREEN.
+- Ajeg's own test suite runs in parallel: `make test` went from about 10 minutes to about 2 on the same Mac, every test kept, and the runner fails if any test goes missing.
+
+**Fewer tokens**
+- Prep's eight small bookkeeping helpers now run as four (start, clean-up, plan promotion, finish).
+- The helper agent starts without your CLAUDE.md files (`omitClaudeMd: true` in `plugin/agents/runner.md`), for every workflow. It needs a Claude Code version that knows that field; older versions ignore it.
+
+**Fewer slips**
+- Prep's hand-off goal line and REPORT.md are written by a command, not retyped by a model; a failed write now fails the run.
+- The release check fails when the README's "New in" line names a different version than the one being released.
+- Every workflow run leaves a step-by-step timetable (each step, how long, how many tokens), and the DEVLOG run line points to it.
+
 ## 0.8.3
 
 - Prep refuses a `share_ask` that is not true or false (the text "false" used to turn sharing on), and a private run's folder name carries no words of the ask.

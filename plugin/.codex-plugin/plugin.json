@@ -1,6 +1,6 @@
 {
   "name": "ajeg",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "description": "The seven build steps as workflows plus the ship-rail release checks, in one plugin.",
   "author": { "name": "House of Solance", "url": "https://github.com/SolanceLab" },
   "license": "PolyForm-Noncommercial-1.0.0",

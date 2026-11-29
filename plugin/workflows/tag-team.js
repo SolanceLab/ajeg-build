@@ -35,7 +35,7 @@ EXTERNAL_CODERS['agy-opus'] = { timeout: 3300, idle: 3300, command: 'exec agy --
 const externalCoder = Object.hasOwn(EXTERNAL_CODERS, coderModel) ? EXTERNAL_CODERS[coderModel] : null
 const testCmd = cfg.testCmd || null
 const quickTestCmd = cfg.quickTestCmd || null
-const maxCycles = Number.isInteger(cfg.maxCycles) ? cfg.maxCycles : 4
+const maxCycles = Number.isInteger(cfg.maxCycles) ? cfg.maxCycles : 2
 const maxPlanRounds = Number.isInteger(cfg.maxPlanRounds) ? cfg.maxPlanRounds : 3
 const allowTestEdits = cfg.allowTestEdits === true
 // PINNED-PLAN MODE: a pre-arbitrated plan (from the plan-arbiter skill, or a handoff spec that
@@ -173,7 +173,7 @@ const REVIEW_SCHEMA = {
     checkerUsed: { type: 'string', description: 'which checker in the chain actually produced the review, or "" if none did' },
     checkerErrors: { type: 'array', items: { type: 'string' }, description: 'per-checker one-line reason each attempt failed to produce a review' },
     reviewedTree: { type: 'string', description: 'git tree id of the working tree this review saw' },
-    blockingFindings: { type: 'array', items: { type: 'string' }, description: 'checker review findings that are real bugs/regressions/security issues in the diff — NOT style nits' },
+    blockingFindings: { type: 'array', items: { type: 'string' }, description: 'ONLY defects that would make the change wrong in normal use, break what the approved plan promised, lose data, or open a security hole. Rare edge cases, hardening ideas, extra tests and style are NOT blocking: put them in suggestions' },
     suggestions: { type: 'array', items: { type: 'string' }, description: 'non-blocking review notes' },
     summary: { type: 'string', description: '<=3 sentences the coder can act on; never suggest weakening/deleting tests' },
   },
@@ -244,6 +244,8 @@ const effectiveTestCmd = testCmd || setup.testCmd || 'npm test'
 // Fast tests in the rounds, the full suite once before GREEN (same command = nothing extra to run).
 const useQuick = !!quickTestCmd && quickTestCmd !== effectiveTestCmd
 const reviewTestCmd = useQuick ? quickTestCmd : effectiveTestCmd
+// How a coder or runner waits for tests (a PID can only be waited on by the shell that launched it).
+const WAIT_RULE = 'HOW TO RUN TESTS: run the test command in the foreground and read its exit code directly; if your shell tool has a timeout setting, set it explicitly to the largest value allowed. Never poll for a run with `pgrep -f <pattern>`, `ps | grep`, or any pattern that can match your own waiting command (it matches itself and only ends on timeout). If a run must go to the background, start it and wait for it inside ONE shell invocation, e.g. `cmd & pid=$!; wait $pid` (end the invocation with the wait so its exit status is the exit status of the test run), because a PID can only be waited on by the shell that launched it and a second call cannot read its exit status; or write the exit code to a file and read that file afterwards.'
 log(`baseline ${baseHead.slice(0, 12)} on ${setup.branch || '(detached)'}${setup.dirty ? ' [dirty]' : ''} · test: ${effectiveTestCmd}${useQuick ? ` · rounds: ${reviewTestCmd}` : ''}`)
 
 // ---- Plan: sonnet drafts, checker cross-examines, revise until approved ----
@@ -482,10 +484,12 @@ for (let cycle = 1; cycle <= maxCycles; cycle++) {
     `You are the CODER implementing an approved, cross-checked plan in repo "${repo}". ` +
     (cycle === 1
       ? `Implement it faithfully; where reality contradicts the plan, deviate minimally and record it in deviations.`
-      : `A read-only reviewer reported problems. Fix the SOURCE code to resolve them:\n${feedback}`) +
+      : `A read-only reviewer reported problems. Fix the SOURCE code to resolve them:\n${feedback}` +
+        `\nYou are not starting from zero: the work so far is already in the repo. ${lastReviewedTree ? `See it with: git -C ${shq(repo)} diff ${baseTree} ${lastReviewedTree} | head -c 40000 (cut at about 40 KB; if the output ends abruptly the diff was cut, so use --stat or read the changed files).` : `See which files changed with: ${CODER_DIFF} --name-only (then read them; this also counts new and staged files and leaves out edits that were there before you started).`} Start from the files named in the findings and that diff; you may also read what is needed to diagnose the reported failures (the failing tests and the code they call), but edit only what the findings and failures call for, and do not re-read or re-plan the rest of the project.`) +
     `\nWork by the lazy-librarian skill (when installed), steps 2 to 9: read before touching, place code by concept, take the build ladder (reuse first), keep the always-keep list, leave one small test where logic branches, mark shortcuts, and put its Step 9 report in your summary.` +
     `\nTouch only what the task needs: do not improve, reformat or refactor nearby code or comments; remove only what your own change made unused; every changed line traces to the task (idea from multica-ai/andrej-karpathy-skills).` +
     `\nLeave ${OWNER}'s computer as you found it: when you start Docker or any app or server, remove the images, containers and processes you made and quit the app before you finish.` +
+    `\n${WAIT_RULE} ${useQuick ? `During this round run ONLY the quick tests, \`${quickTestCmd}\`; never run the full suite \`${effectiveTestCmd}\`: the workflow runs it once itself before GREEN.` : `Run only the test command \`${effectiveTestCmd}\`, and only the tests that touch your change when the repo lets you pick them.`}` +
     `\n${allowTestEdits ? '' : 'HARD RULE: do NOT create, modify, weaken, or delete any test files. '}Never commit.\n\nPLAN: ${JSON.stringify(plan)}\n\nTASK: ${task}`
   if (externalCoder) {
     const completion = await runOutsideCoder(cycle, coderBrief)
@@ -505,17 +509,17 @@ for (let cycle = 1; cycle <= maxCycles; cycle++) {
 
   phase('Review')
   const laterRound = reviewedOnce
-    ? ` THIS IS ROUND ${cycle}, not the first review. The previous round's blocking findings were: ${JSON.stringify(prevBlocking)}.${lastReviewedTree ? ` The fixes made since that review are the output of: current=$( ${SNAP} ) && git -C ${shq(repo)} diff ${lastReviewedTree} "$current" — review those fixes; the full session diff above is context only.` : ''} Review whether each is fixed and whether the fixes broke anything. A NEW security problem (login or access control, who can see whose data, secrets, money, injection, data leaving the machine) is ALWAYS blocking. Any other NEW problem is blocking ONLY if it breaks what the approved plan promised (the approved plan: ${planPromise}); every other new observation goes to suggestions, each prefixed "noted:".`
+    ? ` THIS IS ROUND ${cycle}, not the first review. The previous round's blocking findings were: ${JSON.stringify(prevBlocking)}.${lastReviewedTree ? ` The fixes made since that review are the output of: current=$( ${SNAP} ) && git -C ${shq(repo)} diff ${lastReviewedTree} "$current" — review those fixes; the full session diff above is context only.` : ''} Review whether each is fixed and whether the fixes broke anything. A NEW security problem (login or access control, who can see whose data, secrets, money, injection, data leaving the machine) is ALWAYS blocking. Any other NEW defect the fixes caused is blocking if it meets any of the four real-use criteria (wrong in normal use, breaks what the approved plan promised, loses data, opens a security hole; the approved plan: ${planPromise}); rare edge cases, hardening ideas, extra tests and style go to suggestions, each prefixed "noted:".`
     : ''
   const reviewChain = renderChain(
-    `PEER REVIEWER. Review ONLY this session's changes — the output of: ${CODER_DIFF} — for REAL defects only (other uncommitted work in the repo belongs to other sessions and is out of scope): bugs, broken edge cases, regressions, security issues, API misuse, and any changed line that does not trace to the task (an unasked tidy-up, refactor or reformat of nearby code is BLOCKING). Style nits are suggestions, not blockers. Never suggest weakening or deleting tests.${laterRound}`
+    `PEER REVIEWER. Review ONLY this session's changes — the output of: ${CODER_DIFF} — for REAL defects only (other uncommitted work in the repo belongs to other sessions and is out of scope). blockingFindings are ONLY defects that would make the change wrong in normal use, break what the approved plan promised, lose data, or open a security hole. Rare edge cases nobody will hit in normal use, hardening ideas, extra tests and style go to suggestions (noted, not built), never to blockingFindings. An unasked tidy-up, refactor or reformat of nearby code, and style nits, are suggestions, never blockers. Never suggest weakening or deleting tests.${laterRound}`
   )
   rounds.push({ cycle, testCmd: reviewTestCmd })
   const review = await agent(
     `You are a READ-ONLY review wrapper. You did NOT write this code. Repo: "${repo}". Modify nothing. Do all of:\n` +
     `0. FIRST, before anything else, run this exact command once and put its single output line (a git tree id) in reviewedTree, so it names exactly what the steps below test and review: ${SNAP}\n` +
     `1. Changed test files, run this exact command on its own line:\n${CODER_DIFF} --name-only\nList paths matching test patterns (/test/ /tests/ /__tests__/ /spec/, .test/.spec.[jt]sx, _test.py/.go, test_*.py) -> testEditedFiles.\n` +
-    `2. Run \`${reviewTestCmd}\` (cwd "${repo}") -> exitCode; allGreen = exit 0 and no failing tests; failures = stable failing-test ids, consistent across cycles.\n` +
+    `2. Run \`${reviewTestCmd}\` (cwd "${repo}") -> exitCode; allGreen = exit 0 and no failing tests; failures = stable failing-test ids, consistent across cycles. ${WAIT_RULE}\n` +
     `3. Second-model peer review. Run these IN ORDER, one Bash call each, with the Bash tool's timeout parameter set to 600000 (10 minutes, its maximum; the default 2 minutes kills the CLI mid-run before run-bounded can report), stopping at the first that actually produces a review:\n${chainCall(reviewChain)}\n` +
     `   ${RAN_RULE}\n` +
     `   Relay the successful checker's real defects -> blockingFindings, the rest -> suggestions, and set checkerUsed to its name. Put a one-line reason per failed attempt in checkerErrors.\n` +
@@ -551,7 +555,7 @@ for (let cycle = 1; cycle <= maxCycles; cycle++) {
     if (useQuick) {
       // The rounds ran the fast tests only: the full suite runs once, here, before anything reads GREEN.
       const fin = await agent(
-        `Run \`${effectiveTestCmd}\` (cwd "${repo}") once. Modify nothing. exitCode = its exit code; failures = stable failing-test ids; summary = what failed.`,
+        `Run \`${effectiveTestCmd}\` (cwd "${repo}") once. Modify nothing. exitCode = its exit code; failures = stable failing-test ids; summary = what failed. ${WAIT_RULE}`,
         { label: 'final-tests', phase: 'Review', agentType: 'ajeg:runner', model: 'haiku', schema: FINAL_SCHEMA }
       )
       fullSuiteRan = true
