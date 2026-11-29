@@ -136,6 +136,10 @@ Your AI runs these for you; the workflows call them.
 
 Ajeg sizes the work first: a small change (a couple of files, nothing touching logins, data access, money or secrets) is made directly and reviewed once; a medium one goes straight to Build with a written plan; only big or fuzzy work goes through Prep. Prep plans an ask and has another company's model review the plan, then the strongest model you have lists any gaps left. Build writes the code in small rounds and has a reviewer from another company check each round. Verify runs the full tests once and writes a receipt line. Ship runs the release checks and prints PASS or FAIL for each. Ajeg never builds on its own: you start each step and you decide what ships. See [docs/workflows.md](docs/workflows.md).
 
+## Thanks
+
+Thanks to Cygnus and ayakohi ([@ayakohi](https://github.com/ayakohi)), who found the tag-team reviewer bug independently in relay-kit and pointed out the Windows limit.
+
 ## Credit and use
 
 Ajeg is made by House of Solance. You're welcome to use it, change it and build on it for any noncommercial purpose, as long as our credit travels with it.
