@@ -1,0 +1,11 @@
+{
+  "name": "ajeg",
+  "version": "1.0.0",
+  "description": "The seven build steps for anything that ends up in a repo or in front of people, as one local command (ajeg prep, design, build, verify, debug, ship, learn) plus the ship-rail release checks.",
+  "author": {
+    "name": "House of Solance",
+    "url": "https://github.com/SolanceLab"
+  },
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "skills": "./skills/"
+}

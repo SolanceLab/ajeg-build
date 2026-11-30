@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# ajeg — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
 # build-kit — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
 # release_check — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
 """release-check: does a public room repo meet the launch-set release standard?
@@ -131,6 +132,7 @@ def extra_hit(text, credits=frozenset()):
 
 
 SIGNER = Path(kit_settings.signer()) if kit_settings.signer() else None
+# the canonical PolyForm text for house_rules repos is the owner template's LICENSE.md (kit_settings.template_dir()); the bundled template/LICENSE.md is a neutral placeholder for everyone else
 CANONICAL_LICENCE = Path(__file__).parent / "template/LICENSE.md"
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".pytest_cache"}
 
@@ -721,7 +723,7 @@ def check(repo, room, launch):
     tmpl_heads, tmpl_notice, house = active_template()
     if hr:
         rule("licence: LICENSE.md is PolyForm Noncommercial 1.0.0, word for word",
-             lic.startswith("# " + LICENCE_TITLE) and norm(lic) == norm(read(CANONICAL_LICENCE)))
+             lic.startswith("# " + LICENCE_TITLE) and norm(lic) == norm(read(Path(kit_settings.template_dir()) / "LICENSE.md") or ""))
         rule("licence: NOTICE.md carries the Required Notice", tmpl_notice is None or tmpl_notice in notice.splitlines())
     else:
         rule("licence: a LICENSE, LICENSE.md or LICENSE.txt file exists at the repo root",
@@ -802,6 +804,36 @@ def check(repo, room, launch):
             found += scan_keys + scan_errors
             rule("plugin: bundle owns no server surface of its own beyond the Codex file", not found, ", ".join(found))
 
+        if plugin_kind != "bundle" and hr:
+            upd_missing = []
+            if "plugin/hooks/update_check.py" not in pub:
+                upd_missing.append("plugin/hooks/update_check.py missing")
+            hook_wired = False
+            if "plugin/hooks/hooks.json" in pub:
+                try:
+                    hdata = json.loads(read(repo / "plugin/hooks/hooks.json") or "{}")
+                except json.JSONDecodeError:
+                    hdata = None
+                sessions = (hdata.get("hooks") or {}).get("SessionStart") if isinstance(hdata, dict) and isinstance(hdata.get("hooks"), dict) else None
+                if isinstance(sessions, list):
+                    for entry in sessions:
+                        if not isinstance(entry, dict):
+                            continue
+                        cmds = []
+                        if isinstance(entry.get("command"), str):
+                            cmds.append(entry["command"])
+                        if isinstance(entry.get("hooks"), list):
+                            cmds.extend(h.get("command", "") for h in entry["hooks"] if isinstance(h, dict) and isinstance(h.get("command"), str))
+                        if any("update_check.py" in c for c in cmds):
+                            hook_wired = True
+                            break
+            if not hook_wired:
+                upd_missing.append("plugin/hooks/hooks.json has no SessionStart hook running update_check.py")
+            readme_text = read(repo / "README.md") or ""
+            if not re.search(r"auto-update", readme_text, re.I):
+                upd_missing.append("README.md does not mention auto-update")
+            rule("plugin: ships update check hook and auto-update note", not upd_missing, "; ".join(upd_missing))
+
     # a tool with no standard plugin still may not ship a server surface it cannot reach
     if kind == "tool" and not plugin_rules:
         found = scan_keys + scan_errors
@@ -823,8 +855,32 @@ def check(repo, room, launch):
              re.search(r"polyform.noncommercial", read(pp) or "", re.I) is not None)
 
     # 7. README shape
-    readme = read(repo / "README.md") or ""
-    lines = [l.strip() for l in readme.splitlines() if l.strip()]
+    def skip_banner(lines):
+        """A leading centred <div> holding a picture is a banner: drop it, say whether it was there."""
+        if lines and lines[0].startswith("<div") and 'align="center"' in lines[0]:
+            depth = 0
+            for i, l in enumerate(lines):
+                depth += len(re.findall(r"<div\b", l)) - len(re.findall(r"</div\s*>", l))
+                if depth <= 0:
+                    block = "\n".join(lines[:i + 1])
+                    if "<picture" in block or "<img" in block:
+                        return lines[i + 1:], True
+                    break
+        return lines, False
+
+    def readme_lines(text):
+        lines, banner = skip_banner([l.strip() for l in text.splitlines() if l.strip()])
+        if banner and lines and ((house and lines[0] == TOP_LINE) or (not house and not lines[0].startswith("# "))):
+            lines = ["# "] + lines  # a stand-in title keeps the rest of the shape checks on one footing
+        return lines, banner
+
+    raw_readme = read(repo / "README.md") or ""
+    # an optional "New in" line must name the version being released; no line passes
+    prose = _strip_fences(raw_readme)  # fences first: a literal <!-- inside a code example must not hide a real callout
+    prose = re.sub(r"<!--.*?-->", "", prose, flags=re.S)
+    # HTML comments do not render, so they never count as a banner, a picture or an install command
+    readme = re.sub(r"<!--.*?-->", "", raw_readme, flags=re.S)
+    lines, banner = readme_lines(readme)
     if house:
         rule("readme: title, then the top line", len(lines) >= 2 and lines[0].startswith("# ") and lines[1] == TOP_LINE,
              lines[1] if len(lines) > 1 else "")
@@ -836,9 +892,6 @@ def check(repo, room, launch):
     found = [h[3:].strip() for h in lines if h.startswith("## ")]
     order = [h for h in found if h in sections]
     rule("readme: the standard sections, in order", order == sections, " → ".join(found))
-    # an optional "New in" line must name the version being released; no line passes
-    prose = _strip_fences(readme)  # fences first: a literal <!-- inside a code example must not hide a real callout
-    prose = re.sub(r"<!--.*?-->", "", prose, flags=re.S)
     said = re.findall(r"^ {0,3}>[ \t]*🆕\ufe0f? \*\*New in (\S+?):\*\*", prose, re.M)
     cl_ver = None
     for line in (read(repo / "CHANGELOG.md") or "").splitlines():
@@ -853,9 +906,6 @@ def check(repo, room, launch):
     rule('readme: "New in" line matches the version', not stale,
          f"README says {', '.join(stale)}, release is {release_ver}" if stale else "")
     if shape == 2:
-        # HTML comments do not render, so they never count toward the picture or the install command
-        readme = re.sub(r"<!--.*?-->", "", readme, flags=re.S)
-        lines = [l.strip() for l in readme.splitlines() if l.strip()]
         at = 2 if house else 1
         third = lines[at] if len(lines) > at else ""
         rule("readme: one plain sentence under the top line",

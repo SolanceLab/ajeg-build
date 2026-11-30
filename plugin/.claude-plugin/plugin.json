@@ -1,10 +1,18 @@
 {
   "name": "ajeg",
-  "version": "0.9.0",
-  "description": "The seven build steps for anything that ends up in a repo or in front of people (code, pages, READMEs, documents, designs): talk it through with a sketch, plan, design what people see, build, verify, ship with the release checks, learn.",
+  "version": "1.0.0",
+  "description": "The seven build steps for anything that ends up in a repo or in front of people, as one local command (ajeg prep, design, build, verify, debug, ship, learn) plus the ship-rail release checks.",
   "author": {
     "name": "House of Solance",
     "url": "https://github.com/SolanceLab"
   },
-  "license": "PolyForm-Noncommercial-1.0.0"
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "userConfig": {
+    "update_check": {
+      "type": "boolean",
+      "title": "Update check",
+      "description": "Once a day, asks GitHub for this plugin's version number (never code) at session start.",
+      "default": true
+    }
+  }
 }

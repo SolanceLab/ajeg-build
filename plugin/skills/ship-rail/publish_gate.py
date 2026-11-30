@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# ajeg — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
 # build-kit — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
 # solance-house — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
 """publish_gate.py - run every machine-checkable ship-rail step for one repo.
@@ -69,8 +70,10 @@ class Ctx:
         env = os.environ
         home = os.path.expanduser("~")
         self.template = kit_settings.template_dir()
+        # the release check that shipped beside this gate; SHIP_RAIL_RELEASE_CHECK overrides it.
+        # (Not <template_dir>/../release_check.py: an owner's template folder may sit beside an older copy.)
         self.release_check = env.get("SHIP_RAIL_RELEASE_CHECK") or os.path.join(
-            self.template, "..", "release_check.py")
+            os.path.dirname(os.path.abspath(__file__)), "release_check.py")
         self.mark = kit_settings.signer()  # None = no signer set: the signing steps SKIP
         self.decisions = env.get("SHIP_RAIL_DECISIONS")  # test-only override; None = yes_record resolves it
         self.store_path = kit_settings.store_path()

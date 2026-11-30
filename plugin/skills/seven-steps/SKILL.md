@@ -6,26 +6,104 @@ description: >-
 
 # Seven steps
 
-These steps are for any work that ends up in a repo or in front of people: code, pages, READMEs, profiles, documents, designs. The size of the work picks the lane (below). Design runs whenever a person will look at or use the result: screens, a page, a README, a profile, a document with a layout; for a page the mock is the page rendered as its readers will see it, plus every new public sentence as text. Build uses tag-team for testable code; words and pages are written by the AI and reviewed by the owner. Ship runs for every public push.
+These steps are for any work that ends up in a repo or in front of people: code, pages, READMEs, documents, designs. Every step is one command, `ajeg <step>`, from this plugin: resolve the plugin root from this skill's location (`../..`) and run `<plugin root>/bin/ajeg` (Python 3, standard library only). Run `ajeg <step> --help` for every flag. Each command prints one JSON object and keeps a full transcript of the run, with its cost, under `~/.local/state/ajeg/runs/`.
 
-**Pick the lane first**
-- **Small**: at most 2 files and about 50 changed lines; no code for logins or access, who sees whose data, money, or secrets; nothing new that the public sees. Edit directly, run the quick tests, then one review of the diff by another company's model (write the diff to a file and have the reviewer read the file, e.g. `run-bounded --timeout 570 --idle 240 -- codex exec -s read-only -C <repo> --ephemeral "Review the diff in <file> ..."`), then the full suite once with `build-kit-receipt --scope full`, then Ship. No Prep, no tag-team.
-- **Medium**: testable code with a clear ask. Write the plan in the session and run tag-team with it as `pinnedPlan`. No Prep.
-- **Big**: fuzzy, crosses systems, or new public work: Prep (talk-first, then work-prep), then tag-team with the approved plan.
-- When unsure between two lanes, take the larger one. Say the lane and why in one line before starting.
+For a new or fuzzy ask, start with this plugin's `talk-first` skill (sketch, agree, one yes). Before any publish, release, tag or store change, load this plugin's `ship-rail` skill.
 
-Resolve this plugin's root from this skill's location (`../..`). Run each workflow through the Workflow tool using the absolute `scriptPath` under that root's `workflows/` and the arguments below. Keep this plugin's `bin/` on Bash PATH. Settings (`.build-kit.json`) and prerequisites: the README of this plugin's source repository.
+## Pick the lane first (say the lane and why in one line)
+- **Small** (≤2 files, ~50 lines, no auth/access/money/secrets/public surface): edit directly, run quick tests, one different-company diff review, full tests once (`ajeg verify --skip-walk`), then `ajeg ship`. Skip Prep and Build.
+- **Medium** (clear ask, testable code): write the plan in chat, confirm with the owner, then run `ajeg build --plan-file <file>`. Skip Prep.
+- **Big** (fuzzy, crosses systems, or new public work): `talk-first` in chat → `ajeg prep` → owner reviews `handoff.md` → `ajeg design` (if user-facing) → `ajeg build` → `ajeg verify` → `ajeg ship` → `ajeg learn`.
 
-1. **Prep:** For big work: for a new or fuzzy ask, first run this plugin's `talk-first` skill (sketch, agree, one yes), then pass its `goal`, `goalSource` and the approved `sketch` (verbatim) to `work-prep.js`. Without a `goal`, `work-prep.js` stops at once with `NEEDS_GOAL` and runs nothing. Run `work-prep.js` only for big work (the Big lane); small and medium work skip Prep. Supply `{repo, ask, date}` with a YYYY-MM-DD date and the owner's literal ask. Add `owner`, `workspace`, `context`, `outDir` or `chains` when needed. Keep `share_ask` false for private asks. Read the resulting frame, research, mapping, plan, review and report. Resolve incomplete, unreviewed or unadjudicated results before treating the plan as approved. Read `handoff.md` with the owner; after they review it, update plan.md with every change they made before Build starts, and say so. If `needsOwner` says HANDOFF_SHAPE_UNSET, ask once and record the answer with `build-kit-handoff set`. If it says HANDOFF_SHAPE_CHECK_FAILED, the status is INCOMPLETE: fix `build-kit-handoff get` (run it by hand, check it is on PATH and the settings file is valid JSON), then run `work-prep.js` again; do not skip the hand-off.
-2. **Design:** Runs for anything a person will look at or use; Prep says in one line, with its reason, when it is skipped. For screens and flows, run `design.js` with `{ask, outDir, context?, look?, screens?}`, inspect the story and clickable mock, treat `MOCK_READY` as static checks passed, and verify the UI in a browser before accepting its behavior. For a page (a README, a profile, a document), the mock is the page rendered as its readers will see it, in light and dark, plus every new public sentence as text; show both to the owner before anything is pushed.
-3. **Build:** Small work is built directly (see Pick the lane first). Run `tag-team.js` with `{repo, task, pinnedPlan, testCmd, quickTestCmd?, allowTestEdits?}` for an approved plan. Pass quickTestCmd (the repo's fast tests) with testCmd as the full suite: rounds run the fast tests and the full suite runs once before GREEN. Show the owner the returned `notes` (noted, not built); a new security finding is never a note, it blocks in any round. Words and pages skip tag-team: the AI writes them and the owner reviews them. Use its plan/code/review loop and preserve regression, test-edit and reviewer gates. Accept only `GREEN` with a real reviewer. Review the resulting diff.
-4. **Verify:** For the test receipt, run it directly from the target checkout, with the full test command as one quoted argument to `/bin/sh -c`: `cd <the project checkout> && build-kit-receipt --scope full --devlog <the project DEVLOG> -- /bin/sh -c '<the full test command>'` (the same shape the gate names when a receipt is missing). Run `verify.js` only when you also need a prepared walk (walkUpdateCmd, walkStoryCmd, walkStartCmd). Run `verify.js` with `{repo, item}` and configured verification settings, or explicit `fullCmd` and `log`. Inspect the full test result and the prepared walk. Treat `READY_TO_WALK` as an invitation to walk the result. Verify also accepts optional `scope` (`full` or `quick`), `devlog` and `session`; the full run leaves a receipt line in the project DEVLOG that Ship's gate reads.
-5. **Debug:** Run `debug.js` only when Verify fails and the cause needs investigation. Supply `{repo, symptom, project, topic, context?, testCmd?}`. Follow its purpose, history, root-cause and review steps. Reopen the original plan when it returns `REOPEN_PLAN`; resolve `STOP_DESIGN` with the owner. Pass `build:true` only to let it build a medium or big fix through tag-team; otherwise it returns `READY_TO_BUILD` with the pinned plan. Then rerun Verify.
-6. **Ship:** Use this plugin's `ship-rail` skill after review and verification. Obtain the owner's authorization required for the destination and action. Preserve its checks.
-7. **Learn:** After the walk, update the score row, then close the loop with the owner's eyes. Run `build-kit-score-row --log <score-file> init` once, then `build-kit-score-row --log <score-file> set --item <item> --walked now --status walked`; use `rework --item <item>` for another repair cycle and preserve other score rows. Draft each lesson as what cost a round and which step let it happen, with evidence (short, no private content: approved lessons are later passed to planning models), and record it with `build-kit-lessons propose --step <prep|design|build|verify|debug|ship|learn> --lesson <text> --evidence <text>`; it lands as proposed in the project's LESSONS.md and counts for nothing yet. Show the owner the proposed list (`build-kit-lessons list --status proposed`) in plain words. Record each answer in the owner's own words: `build-kit-lessons approve <Ln> --who <name> --words <their words> [--lesson <their edit>]` or `drop <Ln> --who <name> --words <their words>`. Never approve or drop without the owner's words; a lesson nobody read stays proposed. Only approved lessons are read by the next Prep. Then run `build-kit-lessons repeats`; for each step it names, propose to the owner a change to that step. The score row's `--lesson` field may carry the approved lesson's id. Read the run lines and the receipts in the project DEVLOG as evidence when proposing lessons.
+## The 7 commands
 
-Beside the steps, not one of them: `audit-fix.js` is a check-up for something already built (it audits from several angles, then fixes only what the audit proves, outside the owner's boundaries), and `rule-check.js` runs inside Ship.
+### 1. Prep (after `talk-first` in chat gives you the owner's approved goal + sketch)
+Never run `ajeg prep` without an approved `--goal`. Keep `--share-ask` OFF for private asks.
+```bash
+ajeg prep \
+  --repo <repo> \
+  --ask "<owner's literal ask>" \
+  --goal "<approved goal from talk-first>" \
+  --goal-source "<owner name>" \
+  --sketch-file <path-to-approved-sketch> \
+  --out-dir <repo>/plans
+```
+- **Resuming after a partial run (never redo finished steps!):** pass `--resume` (auto-skips every completed step up to the first missing/unreviewed phase) or `--from <review|judge|handoff>` with the same `--ask` / `--date` / `--slug`.
+**After it finishes:** open `handoff` and `report` from the JSON result with the owner in chat. Update `plan.md` with any edits the owner makes before running Build.
 
-After any workflow here finishes, run the `recordCost` command from its result (it appends one run line with the real token and time totals to the project DEVLOG; a workflow cannot read its own cost, only the caller can).
+### 2. Design (whenever a person looks at or uses the result)
+```bash
+# Create a clickable mock (L6 data-source tags enforced)
+ajeg design --repo <repo> --out-dir <dir> --ask "<design brief>"
 
-Keep the working tree as found apart from the requested changes. Remove processes, containers, images and apps started for the task. Hand back a diff and explicit verification evidence. Leave commits and publication to the authorized ship step.
+# Edit an existing mock
+ajeg design --repo <repo> --out-dir <dir> --edit "<requested changes>"
+```
+- `MOCK_READY` → show the owner the `file_url` and walk it together.
+- `BACK_TO_PREP` → show the returned `data_gaps`. Re-run `ajeg prep` **only** when a gap changes architecture, data model, or scope. If the owner answers small/copy gaps directly in chat, take the **Small lane** or `ajeg build` with their answers as `--task` (never re-run full Prep + full Design for settled sentences).
+
+### 3. Build (Plan → Code → Quick Tests → Different-Company Review → Full Tests → GREEN)
+Always pass `--quick-test-cmd` (fast subset) alongside `--test-cmd` (full suite) when the repo has both.
+```bash
+ajeg build \
+  --repo <repo> \
+  --task "<what to build/fix>" \
+  --plan-file <path-to-approved-plan.md> \
+  --quick-test-cmd "<fast test command>" \
+  --test-cmd "<full test command>" \
+  --coder claude:sonnet \
+  --checker codex:default,agy:default
+```
+- **Model mixing (save Claude weekly quota):** you can swap any two different companies (`--coder codex:default --checker agy:default` or `--coder agy:default --checker codex:default` uses **0% Claude weekly quota**; `--coder claude:sonnet --checker codex:default,agy:default` uses Claude to code).
+- **`@file` inputs:** `--task @path/to/task.md` reads the brief from disk (same as `--ask @file`).
+- **Resuming a stopped build:** pass `--resume <prev-run-dir>` to carry forward the code already in the working tree, the original `base_tree`, `pinned-plan.md`, and the last reviewer's blocking findings (you can also switch `--coder` / `--checker` on resume).
+- **Large diffs:** diffs over 60 KB are automatically split by file into bounded review chunks so every line is reviewed and `FIX` findings are never dropped.
+- **Per-step caps:** defaults to **15 turns** (stops runaway Claude loops between turns before cache reads blow up weekly quota) and **480 seconds** (8 min) per model step (`limits.max_step_turns` / `limits.max_step_seconds` in `~/.config/build-kit/settings.json`, or `--max-step-turns` / `--max-step-seconds`; pass `0` to disable). Hitting a cap stops cleanly with `status == "STEP_CAP_HIT"` and a `--resume` command.
+- Add `--allow-test-edits` only when the approved plan requires adding/updating tests.
+- Accept only `status == "GREEN"`. Always show the owner `diff_stat`, `report`, and any returned `notes` (noted, not built).
+
+### 4. Verify (runs full suite once, writes DEVLOG receipt, prepares owner walk)
+```bash
+# Full tests + receipt + walk prep -> READY_TO_WALK
+ajeg verify --repo <repo> --item <item-name> --full-cmd "<full test command>" --log <score-file>
+
+# Tests + receipt only (no walk prep) -> VERIFIED
+ajeg verify --repo <repo> --item <item-name> --full-cmd "<full test command>" --skip-walk
+```
+- Repo `.build-kit.json` commands are trust-gated (`~/.config/build-kit/trusted.json`); pass `--trust-config` only with owner approval.
+
+### 5. Debug (only when Verify fails and root cause needs investigation)
+```bash
+ajeg debug \
+  --repo <repo> \
+  --symptom "<exact failure>" \
+  --project <project-name> \
+  --topic <area> \
+  --test-cmd "<full test command>"
+```
+- Add `--build` to hand an approved `medium`/`big` fix straight into `ajeg build` → `FIXED_GREEN`.
+- On `STOP_DESIGN` or `REOPEN_PLAN`, stop and bring it to the owner.
+
+### 6. Ship (strictly read-only pre-flight — never pushes or publishes)
+```bash
+ajeg ship --repo <repo> [--tag vX.Y.Z]
+```
+- Runs `rule-check` (your own rules in `~/.config/build-kit/rules.json`) + `publish_gate.py`.
+- Only when `status == "READY_TO_SHIP"`, ask the owner for explicit authorization before running any `git push` or release command.
+
+### 7. Learn (human-checked lessons + walk score + repeats)
+Never approve or drop a lesson without the owner's own words.
+```bash
+ajeg learn --repo <repo> walk --log <score-file> --item <item-name>
+ajeg learn --repo <repo> propose --step <step> --lesson "<short lesson>" --evidence "<evidence>"
+ajeg learn --repo <repo> list --status proposed
+# Show proposed list to owner in plain words, then record their exact words:
+ajeg learn --repo <repo> approve L1 --who "<owner>" --words "<owner's exact words>"
+ajeg learn --repo <repo> drop L2 --who "<owner>" --words "<owner's exact words>"
+ajeg learn --repo <repo> repeats
+```
+
+## Notes for the calling session
+- Run long `ajeg prep` / `ajeg build` commands in the background (or with a 10-minute Bash timeout) so they never time out prematurely.
+- Never paraphrase or hide `status`, `report`, `notes`, or failures: report the exact `status`, link `report` (`REPORT.md`), and hand `run_dir` if the owner wants to inspect any raw prompt, diff, or reviewer log.
+- Your own overrides load automatically from `~/.config/build-kit/` (`settings.json`, `models.json`, `coder-rules.md`, `rules.json`, `trusted.json`).

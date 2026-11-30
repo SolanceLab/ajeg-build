@@ -19,7 +19,7 @@ Place it in the target repository:
 
 Prep, Debug and Build read settings from `args.repo` (the current directory when omitted). Explicit `owner` and `workspace` arguments override settings. A malformed settings file fails before work begins.
 
-Verify takes `fullCmd`, `log`, `walkUpdateCmd`, `walkStartCmd` and `walkUrl` from `verify`; explicit arguments win. `fullCmd` and `log` are required. Verify runs `fullCmd` through `build-kit-receipt`, which appends one line under the `<!-- work-map: newest first -->` anchor of the project DEVLOG and never stages or commits. The line reads `- <date> · session: <id> · project: <name> · receipt <scope> <HEAD sha>[+dirty] · cmd: <command> · exit <n> · <last output line> · <seconds>s`.
+Verify takes `fullCmd`, `log`, `walkUpdateCmd`, `walkStartCmd` and `walkUrl` from `verify`; explicit arguments win. `fullCmd` and `log` are required. `ajeg verify` runs `fullCmd` once and appends one receipt line (commit, command, exit code, duration) to the project DEVLOG itself; `build-kit-receipt` does the same by hand. The line reads `- <date> · session: <id> · project: <name> · receipt <scope> <HEAD sha>[+dirty] · cmd: <command> · exit <n> · <last output line> · <seconds>s`.
 
 Verify and Design use values from `.build-kit.json` only after `build-kit-trust <repo>` has approved its current contents on this machine, or for one run with `trustConfig: true`: its commands, and for Verify also where it writes (`log`, `devlog`) and what it opens (`walkUrl`). A value passed as an argument needs no approval. A symlinked `.build-kit.json` always needs `trustConfig: true`.
 
@@ -30,8 +30,8 @@ Verify and Design use values from `.build-kit.json` only after `build-kit-trust 
 | File | What it holds |
 |---|---|
 | `settings.json` | `owner_name`, `workspace`, `owner`, `signer` (optional signing script), `private_words` and `private_ids` (your own names the release gate refuses), `house_rules` (true turns on the House release rules: PolyForm licence text, the Required Notice, the House author, the template layout; default false, so other repos get the universal checks only; leak and security checks run either way), `readme_byline` (one README line the private-name check lets through, exactly; default none), `handoff` (the shape you chose once), and path keys for the store and record checks |
-| `rules.json` | The laws `rule-check` audits: `{"script"?, "scriptLaws": [{key, needsRepo}], "rules": [{key, prompt, needsRepo}]}`. With no file the result is `NO_RULES`, never a pass |
-| `boundaries.json` | An array of strings: things fix agents must never touch. With none, `audit-fix` in fix mode refuses to start; audit-only still runs |
+| `rules.json` | The laws the rule check inside `ajeg ship` audits: `{"script"?, "scriptLaws": [{key, needsRepo}], "rules": [{key, prompt, needsRepo}]}`. With no file the result is `NO_RULES`, never a pass |
+| `boundaries.json` | An array of strings: things fix agents must never touch. No 1.0.0 step reads it yet (the audit-fix workflow was retired); kept for a future fix step |
 | `coder-rules.md` | Markdown, kept short (a few hundred words): rules every planner and coder must follow in every project, new ones included. The planner and coder start without your global CLAUDE.md files, so put here what they must never break. With none, they follow only the project's own CLAUDE.md or AGENTS.md |
 
 ## Lessons

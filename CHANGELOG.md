@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.0
+
+Ajeg is now one local command: `ajeg prep`, `design`, `build`, `verify`, `debug`, `ship`, `learn`.
+
+**One engine**
+- The seven steps run from `plugin/bin/ajeg` (Python 3, standard library only) on your own computer, with a full transcript of every run and its cost written per run.
+- The Claude Code Workflow runner (seven `.js` workflows), its runner, planner and coder agents, and the helpers only they used are retired. The skills, the ship-rail release checks and the small tools the CLI still calls stay.
+- Runs from Claude Code, Codex and Antigravity alike, since the steps are a plain command.
+
+**Ship-rail**
+- The gate runs the release check that ships beside it (unless `SHIP_RAIL_RELEASE_CHECK` points elsewhere).
+- READMEs may open with a centred banner instead of a `# title`.
+- A shipped plugin must carry the update notice (`hooks/update_check.py`, its SessionStart hook, and an auto-update note in the README).
+- The yes-writer's refusal names the missing `<!-- work-map: newest first -->` line.
+
+**Updates**
+- Ajeg itself now tells you when a newer version is out (once a day, version number only; switch it off with `update_check`).
+
 ## 0.9.0
 
 Tag-team works again, and every step costs less.

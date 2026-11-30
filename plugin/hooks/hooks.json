@@ -1,3 +1,17 @@
 {
-  "hooks": {}
+  "description": "ajeg hooks: the update check says when a newer Ajeg is out.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PY=python3; [ \"$OS\" = Windows_NT ] && PY=python; command -v \"$PY\" >/dev/null 2>&1 && \"$PY\" \"${CLAUDE_PLUGIN_ROOT}/hooks/update_check.py\" https://raw.githubusercontent.com/SolanceLab/ajeg-build/main/plugin/.claude-plugin/plugin.json solancelab || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
 }

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# ajeg — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
 # build-kit — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
 # solance-house — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
 """yes_record: where the owner's publish-yes lives for one release, and whether it is there.
@@ -307,7 +308,14 @@ def check_yes(root, name, tag, config=None, target_identity=None, target_name=No
         return False, path, "can't read %s: %s" % (path, exc)
     if approved(record, name, tag):
         return True, path, "publish-yes %s %s found in %s" % (name, tag, path)
-    return False, path, "no yes line `publish-yes %s %s` in %s" % (name, tag, path)
+    anchor = "<!-- work-map: newest first -->"
+    anchors = [line for line in record.splitlines() if line.strip() == anchor]
+    hint = ""
+    if not anchors:
+        hint = " (add `%s` to %s before running ships.py yes)" % (anchor, path)
+    elif len(anchors) > 1:
+        hint = " (%s has %d `%s` anchor lines; keep exactly one)" % (path, len(anchors), anchor)
+    return False, path, "no yes line `publish-yes %s %s` in %s%s" % (name, tag, path, hint)
 
 
 def main(argv=None):
