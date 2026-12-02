@@ -432,10 +432,10 @@ class ReceiptTests(Base):
 
 
 class PrivatePrepTests(Base):
-    SECRET = "secret client Zebra"
+    PRIVATE_ASK = "my own private words here"
 
     def prep(self, invoker, **kw):
-        args = dict(repo=str(self.repo), ask=self.SECRET, goal="g", slug="s", date_str="2026-12-01",
+        args = dict(repo=str(self.repo), ask=self.PRIVATE_ASK, goal="g", slug="s", date_str="2026-12-01",
                     out_dir=str(self.dir / "specs"), invoker=invoker)
         args.update(kw)
         return run_prep(**args)
@@ -557,24 +557,24 @@ class LinkedParentTests(Base):
 
 
 class SharedHistoryTests(Base):
-    SECRET = "withdraw-me-4711"
+    PRIVATE_ASK = "my own private words here"
 
     def setUp(self):
         super().setUp()
         self.ws_specs = self.repo / "specs"
 
     def prep(self, invoker, **kw):
-        args = dict(repo=str(self.repo), ask=self.SECRET, goal="g", slug="s", date_str="2026-12-01", invoker=invoker)
+        args = dict(repo=str(self.repo), ask=self.PRIVATE_ASK, goal="g", slug="s", date_str="2026-12-01", invoker=invoker)
         args.update(kw)
         return run_prep(**args)
 
     def shared_reply(self, label, **k):
         if label.startswith("frame:"):
-            return ModelResult("ok", f"=== FRAME ===\n{self.SECRET}\n=== FRAME-PUBLIC ===\n{self.SECRET}", "", 0, 0.05)
-        return ModelResult("ok", f"# {label}\n{self.SECRET}", "", 0, 0.05)
+            return ModelResult("ok", f"=== FRAME ===\n{self.PRIVATE_ASK}\n=== FRAME-PUBLIC ===\n{self.PRIVATE_ASK}", "", 0, 0.05)
+        return ModelResult("ok", f"# {label}\n{self.PRIVATE_ASK}", "", 0, 0.05)
 
     def readable_secrets(self):
-        return [str(p.relative_to(self.repo)) for p in self.repo.rglob("*") if p.is_file() and self.SECRET in p.read_text(errors="replace")]
+        return [str(p.relative_to(self.repo)) for p in self.repo.rglob("*") if p.is_file() and self.PRIVATE_ASK in p.read_text(errors="replace")]
 
     def ok_reply(self, label, **k):
         if label.startswith("frame:"):
