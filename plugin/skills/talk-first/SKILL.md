@@ -1,7 +1,7 @@
 ---
 name: talk-first
 description: >-
-  Load this when someone wants something new and has not decided what it should be or do: "I want a site / an app / a dashboard", "I need a README, not sure what to put in it", "something simple, I haven't thought it through", "it feels off, redesign it", "help me plan a feature", "where do we start?". Draw a rough sketch, redraw it, get one yes. Not for clear asks (build X start to finish, fix and ship, a typo, a rename).
+  Load this when someone wants something new and has not decided what it should be or do: "I want a site / an app / a dashboard", "I need a README, not sure what to put in it", "something simple, I haven't thought it through", "it feels off, redesign it", "help me plan a feature", "where do we start?". Draw a rough sketch, redraw it, get one yes. Also for a clear goal with loose details (step 9). Not for fully clear asks (build X start to finish, fix and ship, a typo, a rename).
 ---
 
 # Talk first
@@ -16,3 +16,8 @@ description: >-
 8. **After their review.** Read `handoff.md` with the user. Update `plan.md` with every change they made before any build starts, and say so in one line.
 
 The bundled shapes live in `handoffs/` beside this file: one-page, slide-deck, sketch-and-plan, chat-summary.
+
+## Clear goal, loose details
+9. **When the goal is clear but details are loose** ("a page that lists open invoices", with no word on sorting, paging or empty states), skip the sketch rounds. Name each loose detail in one line with your recommended default, get one yes (or their changes), and agree how you will both know it works.
+10. **Record it.** Run `ajeg clarify --goal "<their words>" --goal-source "<where it came from>" --default "<detail: choice>" (once per detail) --accept "<how we will know it works>" (once per criterion)`. It writes `clarify.md` in its run folder and prints the path. Exit 2 means the run could not complete (a missing goal, default or criterion, or a file or receipt that could not be written) and may have left partial files: fix that and run it again; never go on from a run that exited 2.
+11. **Hand it to prep.** Run `ajeg prep ... --goal "<same goal>" --clarify <path to clarify.md>` (unless `--share-ask` is on, also `--clarify-public <file with the same details in generic words, which the owner approved>`; outside models see only that). Prep treats the defaults and criteria as decided.

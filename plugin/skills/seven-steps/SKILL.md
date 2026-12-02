@@ -70,6 +70,7 @@ ajeg verify --repo <repo> --item <item-name> --full-cmd "<full test command>" --
 # Tests + receipt only (no walk prep) -> VERIFIED
 ajeg verify --repo <repo> --item <item-name> --full-cmd "<full test command>" --skip-walk
 ```
+- Screen check: `ajeg verify --ui` opens the running app's routes (`verify.ui.url` and `verify.ui.routes` in `.build-kit.json`) at 390, 768 and 1280px and reports console and page errors, failed requests, HTTP errors, sideways overflow and small touch targets, with a screenshot per route and size. A redirect away from a route is a finding unless the route expects it. In a repo with a `verify.ui` block, Verify also runs it by itself when the change touches UI files. Exit 1 = findings; exit 2 = it could not run (no Playwright, no browser, no url or routes, app not answering), which is never a pass. Needs Playwright.
 - Repo `.build-kit.json` commands are trust-gated (`~/.config/build-kit/trusted.json`); pass `--trust-config` only with owner approval.
 
 ### 5. Debug (only when Verify fails and root cause needs investigation)
@@ -102,6 +103,21 @@ ajeg learn --repo <repo> approve L1 --who "<owner>" --words "<owner's exact word
 ajeg learn --repo <repo> drop L2 --who "<owner>" --words "<owner's exact words>"
 ajeg learn --repo <repo> repeats
 ```
+
+### Clear goal, loose details (before Prep)
+When the goal is clear but details are loose, `talk-first` agrees defaults and acceptance criteria with the owner, then records them:
+```bash
+ajeg clarify --goal "<goal>" --default "<detail: choice>" --accept "<how we will know it works>"   # repeat --default and --accept
+ajeg prep --repo <repo> --ask "<ask>" --goal "<goal>" --clarify <path printed by ajeg clarify> --clarify-public <approved generic wording>   # the public wording is needed unless --share-ask is on
+```
+It writes `clarify.md` in the run folder (no model, a transcript and a cost line). Exit 0: written. Exit 2: the run could not complete (missing goal, default or criterion; or the file or receipt could not be written) and may have left partial files; never treat it as done or use what it left.
+
+### Review a written file (any time)
+Plans, essays, critiques and scripts get a reviewer from a different company than their author. Tell it who wrote the file.
+```bash
+ajeg review <file> --brief "<what it must achieve, for whom>" --author-company <anthropic|openai|google|xai>
+```
+Exit 0: zero findings. Exit 1: any finding, blocking or not (listed most serious first). Exit 2: it could not run (unknown author company, no different-company reviewer answered in the required format); never treat exit 2 as a pass.
 
 ## Notes for the calling session
 - Run long `ajeg prep` / `ajeg build` commands in the background (or with a 10-minute Bash timeout) so they never time out prematurely.

@@ -1,5 +1,5 @@
 # ajeg — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
-"""CLI entry point for all seven Ajeg steps: prep, design, build, verify, debug, ship, learn."""
+"""CLI entry point for the Ajeg steps: prep, design, build, verify, debug, ship, learn, and review."""
 from __future__ import annotations
 
 import argparse
@@ -14,7 +14,10 @@ from .debug import run_debug
 from .design import run_design
 from .learn import decide_lesson, find_repeats, list_lessons, propose_lesson, record_walk
 from .prep import run_prep
+from .review import run_review
+from .clarify import run_clarify
 from .ship import run_ship
+from .transcript import ReceiptError, receipt_failures, reset_receipt_failures
 from .verify import run_verify
 
 
@@ -32,6 +35,26 @@ def _read_at_file(value: str) -> str:
     if value.startswith("@") and len(value) > 1:
         return Path(value[1:]).expanduser().read_text(encoding="utf-8")
     return value
+
+
+EXIT_OK, EXIT_PROBLEMS, EXIT_CANNOT_RUN = 0, 1, 2
+OK_STATUSES = {"OK", "GREEN", "MOCK_READY", "VERIFIED", "READY_TO_WALK", "READY_TO_BUILD", "FIXED_GREEN", "READY_TO_SHIP", "PROPOSED", "APPROVED", "DROPPED", "WALKED"}
+# A check that could not run is never a pass and never a finding: exit 2.
+CANNOT_RUN_STATUSES = {"CANNOT_RUN", "CONFIG_ERROR", "UNREVIEWED", "UNAVAILABLE_REVIEWER", "RECEIPT_ERROR"}
+# Steps that use the full 0 / 1 / 2 meaning. Verify uses it for the screen check; the older steps keep exit 1 for every non-OK status; only a receipt failure exits 2 for every step.
+THREE_WAY_COMMANDS = {"review", "clarify", "verify"}  # audit joins in 1.2.0
+
+
+def exit_code_for(command: str, result: dict) -> int:
+    """0 = ran, no problems; 1 = ran, found problems; 2 = could not run."""
+    status = result.get("status")
+    if status in OK_STATUSES:
+        return EXIT_OK
+    if status in ("ABORT_SHARED_HISTORY", "ABORT_CLARIFY_READABLE"):  # privacy refusals: nothing ran
+        return EXIT_CANNOT_RUN
+    if command in THREE_WAY_COMMANDS and status in CANNOT_RUN_STATUSES:
+        return EXIT_CANNOT_RUN
+    return EXIT_PROBLEMS
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -58,7 +81,28 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--resume", action="store_true", help="Reuse completed phase files in the existing prep folder and continue from the first unfinished step")
     pr.add_argument("--from", dest="from_step", default=None, choices=("frame", "research", "mapping", "plan", "review", "judge", "handoff"), help="Reuse earlier steps and start re-running from this phase")
     pr.add_argument("--model", action="append", help="Override model chain: role=provider:model,...")
+    pr.add_argument("--clarify", default=None, help="Agreed details file written by `ajeg clarify` (read as an input)")
+    pr.add_argument("--clarify-public", default=None, help="Your approved public wording of the agreed details (generic, no private names or paths). Required with --clarify unless --share-ask is on; outside reviewers see only this")
     pr.add_argument("--run-dir", default=None, help="Explicit transcript folder path")
+
+    # ajeg clarify
+    cl = sub.add_parser("clarify", help="Record a clear goal with its chosen defaults and acceptance criteria in clarify.md (exit 0 written, 2 could not run).")
+    cl.add_argument("--goal", default="", help="The goal, in the owner's words (required: a missing goal is a recorded exit 2)")
+    cl.add_argument("--goal-source", default="the user", help="Who gave the goal")
+    cl.add_argument("--default", dest="defaults", action="append", default=[], help="A loose detail and the default chosen for it (repeat per detail)")
+    cl.add_argument("--accept", action="append", default=[], help="An acceptance criterion: how we will know it works (repeat per criterion)")
+    cl.add_argument("--repo", default=".", help="Project folder (names the run; default: current)")
+    cl.add_argument("--run-dir", default=None, help="Explicit run folder; clarify.md is written there")
+
+    # ajeg review
+    rv = sub.add_parser("review", help="Review one written file against a brief with a reviewer from a different company (exit 0 clean, 1 findings, 2 could not run).")
+    rv.add_argument("file", help="The written file to review (plan, essay, critique, script)")
+    rv.add_argument("--brief", default="", help="Required. What the file must achieve and for whom (or @path to read from file); a missing brief is a recorded exit 2")
+    rv.add_argument("--author-company", default="", help="Required. Company of the model that wrote the file: anthropic, openai, google or xai (provider names also work)")
+    rv.add_argument("--repo", default=".", help="Folder the reviewer runs in (default: current)")
+    rv.add_argument("--reviewer", default=None, help="Comma-separated reviewer chain, e.g. codex:default,agy:default")
+    rv.add_argument("--model", action="append", help="Override model chain: role=provider:model,...")
+    rv.add_argument("--run-dir", default=None, help="Explicit transcript folder path")
 
     # 2. ajeg design
     ds = sub.add_parser("design", help="Step 2: Create or edit a clickable mock with L6 data-source checks.")
@@ -108,6 +152,8 @@ def build_parser() -> argparse.ArgumentParser:
     vf.add_argument("--session", default="ajeg", help="Session label for receipt")
     vf.add_argument("--trust-config", action="store_true", help="Approve repo verify commands for this run")
     vf.add_argument("--skip-walk", action="store_true", help="Run full tests + receipt only, skip walk prep")
+    vf.add_argument("--ui", action="store_true", help="Also open the running app's routes at 390, 768 and 1280px (320px for overflow) and report page problems. In a repo with a verify.ui block it also runs on its own when the change touches UI files. Needs Playwright and verify.ui in .build-kit.json; exit 2 if it cannot run")
+    vf.add_argument("--ui-base", default="", help="Git ref the change is measured from when looking for UI files (default: the branch point from main or master, else HEAD)")
     vf.add_argument("--run-dir", default=None, help="Explicit transcript folder path")
 
     # 5. ajeg debug
@@ -175,11 +221,28 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     ns = parser.parse_args(argv)
+    reset_receipt_failures()
     try:
         overrides = _parse_model_overrides(getattr(ns, "model", None))
         run_dir = Path(ns.run_dir) if getattr(ns, "run_dir", None) else None
 
-        if ns.command == "prep":
+        if ns.command == "clarify":
+            result = run_clarify(goal=ns.goal, goal_source=ns.goal_source, defaults=ns.defaults, accept=ns.accept, repo=ns.repo, run_dir=run_dir)
+        elif ns.command == "prep":
+            clarify_text = ""
+            if ns.clarify:
+                try:
+                    clarify_text = Path(ns.clarify).expanduser().read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    raise ConfigError(f"could not read the --clarify file {ns.clarify}: {exc}") from exc
+                if not clarify_text.strip():
+                    raise ConfigError(f"the --clarify file {ns.clarify} is empty")
+            public_text = ""
+            if ns.clarify_public:
+                try:
+                    public_text = Path(ns.clarify_public).expanduser().read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    raise ConfigError(f"could not read the --clarify-public file {ns.clarify_public}: {exc}") from exc
             ask_text = _read_at_file(ns.ask)
             sketch_text = ns.sketch
             if ns.sketch_file:
@@ -201,7 +264,28 @@ def main(argv: list[str] | None = None) -> int:
                 resume=ns.resume,
                 from_step=ns.from_step,
                 model_overrides=overrides,
+                clarify=clarify_text,
+                clarify_file=str(Path(ns.clarify).expanduser().resolve()) if ns.clarify else "",
+                clarify_public=public_text,
                 run_dir=run_dir,
+            )
+        elif ns.command == "review":
+            reviewer = [c.strip() for c in ns.reviewer.split(",") if c.strip()] if ns.reviewer else None
+            brief_text, brief_error = "", ""
+            try:
+                brief_text = _read_at_file(ns.brief)
+            except (OSError, RuntimeError, ValueError) as exc:  # RuntimeError: a ~user that cannot be expanded
+                brief_error = f"could not read the brief: {exc}"
+            result = run_review(
+                file=ns.file,
+                brief=brief_text,
+                repo=ns.repo,
+                author_company=ns.author_company,
+                reviewer=reviewer,
+                model_overrides=overrides,
+                run_dir=run_dir,
+                brief_error=brief_error,
+                brief_source=ns.brief[1:] if ns.brief.startswith("@") and len(ns.brief) > 1 else "",
             )
         elif ns.command == "design":
             result = run_design(
@@ -255,6 +339,8 @@ def main(argv: list[str] | None = None) -> int:
                 trust_config=ns.trust_config,
                 skip_walk=ns.skip_walk,
                 run_dir=run_dir,
+                ui=ns.ui,
+                ui_base=ns.ui_base,
             )
         elif ns.command == "debug":
             checker = [c.strip() for c in ns.checker.split(",") if c.strip()] if ns.checker else None
@@ -306,14 +392,27 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     except ConfigError as exc:
         print(json.dumps({"status": "CONFIG_ERROR", "note": str(exc)}))
-        return 2
+        return EXIT_CANNOT_RUN
+    except ReceiptError as exc:
+        print(json.dumps({"status": "RECEIPT_ERROR", "note": str(exc)}))
+        return EXIT_CANNOT_RUN
     except Exception as exc:
+        failures = receipt_failures()
+        if failures:
+            print(json.dumps({"status": "ERROR", "note": str(exc), "receipt_error": "; ".join(failures)}))
+            print(f"ajeg: {'; '.join(failures)}", file=sys.stderr)
+            return EXIT_CANNOT_RUN
         print(json.dumps({"status": "ERROR", "note": str(exc)}))
         return 1
 
+    failures = receipt_failures()
+    if failures:
+        result = {**result, "receipt_error": "; ".join(failures)}
     print(json.dumps(result, indent=2, ensure_ascii=False))
-    ok_statuses = {"OK", "GREEN", "MOCK_READY", "VERIFIED", "READY_TO_WALK", "READY_TO_BUILD", "FIXED_GREEN", "READY_TO_SHIP", "PROPOSED", "APPROVED", "DROPPED", "WALKED"}
-    return 0 if result.get("status") in ok_statuses else 1
+    if failures:
+        print(f"ajeg: {'; '.join(failures)}", file=sys.stderr)
+        return EXIT_CANNOT_RUN
+    return exit_code_for(ns.command, result)
 
 
 if __name__ == "__main__":

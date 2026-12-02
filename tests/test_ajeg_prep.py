@@ -135,7 +135,7 @@ class PrepTests(unittest.TestCase):
             return ModelResult("ok", f"# {label}\ncontent", "", 0, 0.05)
 
         res = run_prep(repo=str(self.repo), ask="Test", goal="Test goal", date_str="2026-11-30", invoker=fake_invoker)
-        self.assertEqual(res["status"], "OK")
+        self.assertEqual(res["status"], "UNREVIEWED")
         self.assertEqual(res["review"], "UNREVIEWED")
         self.assertEqual(res["logged_out"], ["codex"])
         self.assertEqual(len(called_codex), 1)  # codex skipped after first logged_out

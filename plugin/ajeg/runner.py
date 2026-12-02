@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .transcript import RunTranscript
+from .transcript import ReceiptError, RunTranscript, atomic_write_text, open_artifact
 
 LIMIT_RE = re.compile(
     r"(usage limit|rate limit|quota exceeded|too many requests|out of credits|credit balance|"
@@ -109,10 +109,22 @@ def run_bounded_proc(
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     chunks: list[str] = []
     if log_path is not None:
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-        os.fchmod(fd, 0o600)
-        log_fh = os.fdopen(fd, "w", encoding="utf-8")
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = open_artifact(log_path)
+            os.fchmod(fd, 0o600)
+            log_fh = os.fdopen(fd, "w", encoding="utf-8")
+        except OSError as exc:
+            raise ReceiptError(f"could not write the run log {log_path}: {exc}") from exc
+
+    def log_write(chunk: str) -> None:
+        if log_fh is None:
+            return
+        try:
+            log_fh.write(chunk)
+            log_fh.flush()
+        except (OSError, ValueError) as exc:
+            raise ReceiptError(f"could not write the run log {log_path}: {exc}") from exc
 
     start = last = time.monotonic()
     timed_out = False
@@ -137,13 +149,11 @@ def run_bounded_proc(
             )
         except FileNotFoundError as exc:
             msg = f"command not found: {cmd[0]} ({exc})"
-            if log_fh:
-                log_fh.write(msg + "\n")
+            log_write(msg + "\n")
             return ProcResult(exit_code=127, output=msg, duration_s=time.monotonic() - start)
         except OSError as exc:
             msg = f"failed to start {cmd[0]}: {exc}"
-            if log_fh:
-                log_fh.write(msg + "\n")
+            log_write(msg + "\n")
             return ProcResult(exit_code=126, output=msg, duration_s=time.monotonic() - start)
 
         sel = selectors.DefaultSelector()
@@ -157,9 +167,7 @@ def run_bounded_proc(
                         last = time.monotonic()
                         text = decoder.decode(data)
                         chunks.append(text)
-                        if log_fh:
-                            log_fh.write(text)
-                            log_fh.flush()
+                        log_write(text)
                         if max_turns and max_turns > 0:
                             line_buf += text
                             while "\n" in line_buf:
@@ -223,13 +231,15 @@ def run_bounded_proc(
         tail = decoder.decode(b"", final=True)
         if tail:
             chunks.append(tail)
-            if log_fh:
-                log_fh.write(tail)
+            log_write(tail)
     finally:
         if stdin_fh is not None:
             stdin_fh.close()
         if log_fh is not None:
-            log_fh.close()
+            try:
+                log_fh.close()
+            except OSError as exc:
+                raise ReceiptError(f"could not write the run log {log_path}: {exc}") from exc
 
     return ProcResult(
         exit_code=rc,
@@ -334,6 +344,12 @@ def classify_result(
 ModelInvokeFn = Callable[..., ModelResult]
 
 
+def _refuse_non_file(path: Path) -> None:
+    """A run log path already taken by a symlink or a folder cannot be written safely."""
+    if os.path.lexists(path) and (path.is_symlink() or not path.is_file()):
+        raise ReceiptError(f"could not write the run log {path}: it is a symlink or not a file")
+
+
 class ModelRunner:
     """Dispatches prompts to claude / codex / agy / grok and logs every artifact to RunTranscript."""
 
@@ -353,6 +369,7 @@ class ModelRunner:
         idle_s: float = 240.0,
         max_turns: int | None = None,
         extra_dirs: list[Path] | None = None,
+        require_reply_file: bool = False,  # codex: only its fresh -o file counts, never its console output
     ) -> ModelResult:
         provider, model = entry.split(":", 1)
         prefix = self.transcript.next_prefix(label)
@@ -378,8 +395,9 @@ class ModelRunner:
             )
             res.prompt_file = prompt_name
             res.raw_log = raw_name
+            _refuse_non_file(raw_path)
             if not raw_path.exists():
-                raw_path.write_text(res.text or res.note or "", encoding="utf-8")
+                self.transcript.write_artifact(raw_name, res.text or res.note or "")
             if res.text:
                 self.transcript.write_artifact(reply_name, res.text)
                 res.reply_file = reply_name
@@ -439,7 +457,11 @@ class ModelRunner:
             if proc.live_tokens > tokens:
                 tokens = proc.live_tokens
         elif provider == "codex":
-            out_raw = self.transcript.dir / f"{prefix}-codex-last.md"
+            # codex writes this one itself. The run id makes the name new even in a reused run folder,
+            # so a reply left by another run can never be read as this one.
+            out_raw = self.transcript.dir / f"{prefix}-codex-last-{self.transcript.run_id}.md"
+            if os.path.lexists(out_raw):
+                raise ReceiptError(f"could not write the reply: {out_raw} is there before the call")
             sandbox = "read-only" if mode == "read" else "workspace-write"
             cmd = [
                 "codex",
@@ -468,9 +490,11 @@ class ModelRunner:
                 stdin_bytes=prompt.encode("utf-8"),
                 log_path=raw_path,
             )
-            if out_raw.exists() and out_raw.is_file():
-                answer_text = out_raw.read_text(encoding="utf-8", errors="replace").strip()
-            else:
+            if out_raw.is_file() and not out_raw.is_symlink():
+                # Written after this call started: compared with the prompt just written, on the same clock.
+                if out_raw.stat().st_mtime_ns >= prompt_path.stat().st_mtime_ns:
+                    answer_text = out_raw.read_text(encoding="utf-8", errors="replace").strip()
+            elif not require_reply_file:
                 answer_text = proc.output.strip()
         elif provider == "agy":
             effective_prompt = prompt
@@ -486,13 +510,21 @@ class ModelRunner:
             # Write effective prompt to its own 0700 per-call folder (0600 file) so prompts stay off argv/ps
             # AND agy never gets --add-dir access to sibling steps' private prompts in self.transcript.dir.
             agy_prompt_dir = self.transcript.dir / f"agy-{prefix}"
-            agy_prompt_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if agy_prompt_dir.is_symlink():
+                raise ReceiptError(f"could not write the prompt: {agy_prompt_dir} is a symlink")
+            try:
+                agy_prompt_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            except OSError as exc:
+                raise ReceiptError(f"could not create {agy_prompt_dir}: {exc}") from exc
             try:
                 os.chmod(agy_prompt_dir, 0o700)
             except OSError:
                 pass
             eff_prompt_path = agy_prompt_dir / "prompt.md"
-            eff_prompt_path.write_text(effective_prompt, encoding="utf-8")
+            try:
+                atomic_write_text(eff_prompt_path, effective_prompt)
+            except (OSError, ValueError) as exc:
+                raise ReceiptError(f"could not write {eff_prompt_path}: {exc}") from exc
             try:
                 os.chmod(eff_prompt_path, 0o600)
             except OSError:

@@ -8,6 +8,7 @@ runs directly in Python with zero mini-AI relays.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -26,7 +27,7 @@ from .config import (
     state_dir,
 )
 from .runner import ModelInvokeFn, ModelRunner
-from .transcript import RunTranscript
+from .transcript import RunTranscript, _safe_slug, has_shared_history
 
 PATH_TOKEN_RE = re.compile(r"(?:~/|/)[^\s\"'`,;()<>]+")
 
@@ -83,7 +84,9 @@ def _referenced_dirs(
     return out
 
 PREP_STEPS = ("frame", "research", "mapping", "plan", "review", "judge", "handoff")
+PUBLIC_CLARIFY_HEADING = "## Agreed details (generic)"
 UNREVIEWED_LINE = "> UNREVIEWED: no outside model reviewed this plan."
+CLARIFY_HASH_FILE = "clarify.sha256"
 TARGETS = [
     "frame.md",
     "frame-public.md",
@@ -96,6 +99,10 @@ TARGETS = [
     "REPORT.md",
     "handoff.md",
 ]
+
+
+def _within(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
 
 
 def count_gaps(text: str) -> int | None:
@@ -180,10 +187,11 @@ def _prepare_out_dir(out_dir: Path, ask: str, *, share_ask: bool = False) -> tup
         fd = os.open(str(sha_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(ask_sha + "\n")
-        if share_ask:
-            fd2 = os.open(str(ask_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd2, "wb") as fh2:
-                fh2.write(ask_bytes)
+    # Every shared run leaves ASK.txt, also in a folder a private run made: it marks the folder as shared for good.
+    if share_ask and not os.path.lexists(ask_path):
+        fd2 = os.open(str(ask_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd2, "wb") as fh2:
+            fh2.write(ask_bytes)
 
     staging = out_dir / ".staging"
     if staging.is_symlink():
@@ -207,6 +215,10 @@ def _has_valid_prep_review(text: str) -> bool:
     if not lines:
         return False
     return bool(re.match(r"^(PASS|FIX)$", lines[0]))
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _write_atomic(path: Path, text: str) -> None:
@@ -256,6 +268,9 @@ def run_prep(
     model_overrides: dict[str, list[str]] | None = None,
     invoker: ModelInvokeFn | None = None,
     run_dir: Path | None = None,
+    clarify: str = "",
+    clarify_public: str = "",
+    clarify_file: str = "",
 ) -> dict[str, Any]:
     if from_step is not None and from_step not in PREP_STEPS:
         return {"status": "INVALID_FROM_STEP", "note": f"--from must be one of: {', '.join(PREP_STEPS)}"}
@@ -291,6 +306,50 @@ def run_prep(
     base_out = Path(out_dir).resolve() if out_dir else (ws / "specs")
     prep_dir = base_out / f"{date_val}-{slug_val}"
 
+    # A private run only ever starts in folders with no shared history; nothing there is moved or removed.
+    if not share_ask:
+        reused = [prep_dir] if run_dir is None else [prep_dir, Path(run_dir).expanduser()]
+        for folder in reused:
+            if has_shared_history(folder):
+                return {
+                    "status": "ABORT_SHARED_HISTORY",
+                    "dir": str(folder),
+                    "note": f"{folder} has held a shared ask (--share-ask), so a run without --share-ask will not reuse it: "
+                    + ("use a new --slug" if folder == prep_dir else "pick another --run-dir")
+                    + " (or delete the folder by hand).",
+                }
+
+    # What a reviewer can read besides the files it is handed: the workspace, the prep folders and folders the context names.
+    readable = [ws.resolve(), *_referenced_dirs(ask="", context=context, ws=ws, outside=True, share_ask=False)]
+    if not share_ask:
+        # The transcript goes to --run-dir or else under the state directory: check whichever applies.
+        wanted = Path(run_dir if run_dir is not None else state_dir() / "runs" / _safe_slug(settings.repo.name)).expanduser().resolve()
+        if any(_within(wanted, root) for root in [*readable, prep_dir.resolve()]):
+            return {
+                "status": "ABORT_RUN_DIR_READABLE",
+                "dir": str(prep_dir),
+                "note": "Without --share-ask the run folder holds your literal ask, so it must be outside the workspace and the folders reviewers can read: "
+                + ("pick another --run-dir." if run_dir is not None else "point AJEG_STATE_DIR outside them or pass --run-dir."),
+            }
+
+        # The agreed details file is as private as the ask: it must not sit where a reviewer can read it.
+        if clarify_file:
+            source = Path(clarify_file).expanduser().resolve()
+            if any(_within(source, root) for root in [settings.repo.resolve(), *readable, prep_dir.resolve()]):
+                return {
+                    "status": "ABORT_CLARIFY_READABLE",
+                    "dir": str(prep_dir),
+                    "note": f"Without --share-ask the --clarify file must be where outside reviewers cannot read it, and {source} is inside a folder they can: move the file outside the project, or rerun with --share-ask.",
+                }
+
+    # Asked only after the location check: a readable --clarify file is refused whether or not public wording came with it.
+    if clarify.strip() and not share_ask and not clarify_public.strip():
+        return {
+            "status": "NEEDS_PUBLIC_CLARIFY",
+            "note": "Without --share-ask, outside reviewers may only see a public wording you approved. Write the agreed details in generic words (no private names, paths or wording) and pass the file as --clarify-public.",
+        }
+
+    had_ask = os.path.lexists(prep_dir / "ASK.txt")  # read before this run adds its own
     ok_dir, why_dir, stage_dir = _prepare_out_dir(prep_dir, ask, share_ask=share_ask)
     if not ok_dir:
         if why_dir == "OWNER_MISMATCH":
@@ -300,6 +359,16 @@ def run_prep(
                 "note": "This folder belongs to a different ask; pass a different --slug.",
             }
         return {"status": "ABORT_CLEANUP_FAILED", "dir": str(prep_dir), "note": why_dir}
+
+    # What an earlier run left, read before any of it is removed.
+    stored_path = prep_dir / CLARIFY_HASH_FILE
+    if stored_path.is_file() and not stored_path.is_symlink():
+        stored_lines = stored_path.read_text(encoding="utf-8").split("\n")
+        stored_mode, stored = stored_lines[0].strip(), (stored_lines[1].strip() if len(stored_lines) > 1 else "")
+    else:
+        stored_mode = "share" if had_ask else "private"
+        stored = _sha(f"{stored_mode}\n\n--public--\n")
+    had_frame = (prep_dir / "frame.md").is_file() and (prep_dir / "frame.md").stat().st_size > 0
 
     transcript = RunTranscript(
         "prep",
@@ -319,6 +388,14 @@ def run_prep(
     # Keep private frame.md inside transcript.dir (outside workspace) while outside models run when share_ask is False.
     f = lambda name: (transcript.dir / "frame.md") if (name == "frame" and not share_ask) else (stage_dir / f"{name}.md")
     final_f = lambda name: prep_dir / f"{name}.md"
+
+    def write_stage(path: Path, text: str) -> None:
+        # The private frame lives in the transcript folder, so a failed write there is a receipt failure.
+        if path.parent == transcript.dir:
+            transcript.write_artifact(path.name, text)
+        else:
+            _write_atomic(path, text)
+
     record_step = (
         f'Read the decision record "{settings.decisions}" under "{ws}" and find the relevant decisions.'
         if settings.decisions
@@ -330,6 +407,9 @@ def run_prep(
         + ". Open no private records and quote none of them."
     )
 
+    # Reuse is bound to the sharing mode as well as to the agreed details (private and approved public wording).
+    mode_tag = "share" if share_ask else "private"
+    clarify_digest = _sha(f"{mode_tag}\n{clarify.strip()}\n--public--\n{clarify_public.strip()}")
     ran: list[dict[str, str]] = []
     skipped: list[dict[str, str]] = []
     logged_out: set[str] = set()
@@ -347,7 +427,7 @@ def run_prep(
         if step == "frame":
             if not (_nonempty(final_f("frame")) and _nonempty(final_f("frame-public"))):
                 return False, None
-            _write_atomic(f("frame"), final_f("frame").read_text(encoding="utf-8", errors="replace"))
+            write_stage(f("frame"), final_f("frame").read_text(encoding="utf-8", errors="replace"))
             _write_atomic(f("frame-public"), final_f("frame-public").read_text(encoding="utf-8", errors="replace"))
         elif step == "review":
             if not _nonempty(final_f("review")):
@@ -436,14 +516,19 @@ def run_prep(
                     if not share_ask and not pub_md.strip():
                         skipped.append({"step": step, "entry": entry, "status": "error", "note": "missing === FRAME-PUBLIC === section (refused to copy private ask)"})
                         continue
-                    _write_atomic(out_path, frame_md)
+                    if clarify.strip() and not share_ask:
+                        # Only the owner-approved public wording is added, by us, never a model's rendering of the private text.
+                        section = f"\n\n{PUBLIC_CLARIFY_HEADING}\n\n{clarify_public.strip()}\n"
+                        frame_md = frame_md.rstrip() + section
+                        pub_md = pub_md.rstrip() + section
+                    write_stage(out_path, frame_md)
                     _write_atomic(f("frame-public"), pub_md if pub_md.strip() else frame_md)
                 elif step == "review" and not _has_valid_prep_review(res.text):
                     skipped.append({"step": step, "entry": entry, "status": "error", "note": "missing valid ## Verdict (PASS/FIX) section"})
                     continue
                 else:
                     if not out_path.exists() or out_path.stat().st_size == 0 or mode == "read":
-                        _write_atomic(out_path, res.text.strip() + "\n")
+                        write_stage(out_path, res.text.strip() + "\n")
                 ran.append({"step": step, "entry": entry})
                 return True, entry
 
@@ -453,6 +538,38 @@ def run_prep(
         return False, None
 
     # ---- 1. Frame ----
+    if resume or from_step is not None:
+        if stored != clarify_digest and had_frame:
+            later_start = from_step is not None and from_step != "frame"
+            same_mode = stored_mode == mode_tag
+            if same_mode and from_step != "frame":
+                transcript.finish("ABORT_CLARIFY_MISMATCH", {"dir": str(prep_dir)})
+                transcript.render_report("ajeg prep REPORT", ["- Stopped: the --clarify details differ from the ones the existing frame was built on."])
+                transcript.append_devlog_cost(settings.repo / "DEVLOG.md")
+                return {
+                    "status": "ABORT_CLARIFY_MISMATCH",
+                    "dir": str(prep_dir),
+                    "run_dir": str(transcript.dir),
+                    "note": "The --clarify file differs from the one the existing frame was built on. Re-run without --resume/--from, or use --from frame.",
+                    "totals": transcript.totals(),
+                }
+            if not same_mode and later_start:
+                transcript.finish("ABORT_CLARIFY_MISMATCH", {"dir": str(prep_dir)})
+                transcript.render_report("ajeg prep REPORT", ["- Stopped: the existing files were built with a different --share-ask setting."])
+                transcript.append_devlog_cost(settings.repo / "DEVLOG.md")
+                return {
+                    "status": "ABORT_CLARIFY_MISMATCH",
+                    "dir": str(prep_dir),
+                    "run_dir": str(transcript.dir),
+                    "note": "The existing files were built with a different --share-ask setting. Re-run with --from frame, or without --resume/--from.",
+                    "totals": transcript.totals(),
+                }
+            # Mode switched, or the details changed with --from frame: nothing downstream of the old frame may be reused.
+            resume = False
+            for name in TARGETS:
+                old = prep_dir / name
+                if old.is_file() or old.is_symlink():
+                    old.unlink()
     frame_ok, frame_by = try_reuse("frame")
     if not frame_ok and from_step is not None and start_idx > PREP_STEPS.index("frame"):
         return {"status": "ABORT_MISSING_PREREQ", "dir": str(prep_dir), "note": f"--from {from_step} requires existing frame.md and frame-public.md in {prep_dir}"}
@@ -461,6 +578,16 @@ def run_prep(
             "frame",
             f'FRAME this ask before planning. Ask (verbatim): """{ask}"""\n'
             + (f"Session context: {context}\n" if context else "")
+            + (
+                (
+                    "Agreed details (written by `ajeg clarify` with the owner; treat as decided). Carry the defaults and acceptance criteria into 'Done looks like' in both sections.\n"
+                    + "<<<CLARIFY\n"
+                    + (clarify.strip() if share_ask else clarify_public.strip())
+                    + "\nCLARIFY>>>\n"
+                )
+                if clarify.strip()
+                else ""
+            )
             + f"Work from {ws}. {record_step}\n"
             + "Return BOTH sections using these exact marker lines:\n"
             + "=== FRAME ===\n"
@@ -667,7 +794,8 @@ def run_prep(
                 handoff_written = True
 
     # ---- 8. Report & atomic promote from staging (ONLY on OK so failed/incomplete reruns preserve prior outputs) ----
-    status = "INCOMPLETE" if handoff_issues else ("UNADJUDICATED" if (review_ok and not judged_ok) else "OK")
+    # A plan no outside model reviewed is not OK: the check could not run.
+    status = "INCOMPLETE" if handoff_issues else ("UNREVIEWED" if not review_ok else ("UNADJUDICATED" if not judged_ok else "OK"))
     clean_ask_summary = re.sub(r"\s+", " ", ask)[:300] if share_ask else "kept local (share_ask=false)"
     bullets = [
         f"- **Ask:** {clean_ask_summary}",
@@ -689,7 +817,8 @@ def run_prep(
     if promoted:
         if not share_ask and (transcript.dir / "frame.md").is_file():
             shutil.copy2(transcript.dir / "frame.md", stage_dir / "frame.md")
-        for target_name in TARGETS:
+        _write_atomic(stage_dir / CLARIFY_HASH_FILE, f"{mode_tag}\n{clarify_digest}\n")
+        for target_name in [*TARGETS, CLARIFY_HASH_FILE]:
             staged = stage_dir / target_name
             dest = prep_dir / target_name
             if staged.exists():

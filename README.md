@@ -23,7 +23,7 @@ Made by House of Solance · free for noncommercial use · credit required
 
 Ajeg walks your AI through anything that ends up in a repo or in front of people, in seven steps, with a reviewer from another company checking the work before it ships.
 
-> 🆕 **New in 1.0.0:** Ajeg is one local command now, `ajeg <step>`, the same in Claude Code, Codex and Antigravity, with a transcript and a cost line for every run.
+> 🆕 **New in 1.1.0:** `ajeg review` has a model from another company read any written piece, `ajeg verify --ui` checks your app's screens at four sizes, and `ajeg clarify` pins the loose details of a clear goal. A check that cannot run now says so (exit 2) instead of passing quietly.
 
 <table>
 <tr>
@@ -71,6 +71,8 @@ In Codex: `codex plugin marketplace add SolanceLab/plugins`, then `codex plugin 
 
 Ajeg is one plugin with the seven build steps: Prep, Design, Build, Verify, Debug, Ship and Learn. Each step is one local command: `ajeg prep`, `ajeg design`, `ajeg build`, `ajeg verify`, `ajeg debug`, `ajeg ship`, `ajeg learn`. Start from the `seven-steps` skill and it tells your AI which comes next.
 
+Three checks sit beside the steps. `ajeg review <file> --brief ... --author-company ...` has a model from a different company than the author read any written piece (a plan, an essay, a script) and list its findings. `ajeg verify --ui` opens your running app at 390, 768 and 1280px (and 320px for overflow) and reports console errors, failed requests, overflow and small touch targets. `ajeg clarify` writes down the agreed goal, the defaults chosen and the acceptance criteria for a clear goal with loose details, and `ajeg prep --clarify` reads it. New commands exit 0 (no problems), 1 (problems found) or 2 (could not run), so a check that could not run never reads as a pass.
+
 Every run prints one short result and keeps the full record: each prompt, each model's answer, the diff, the tests, and what the run cost in tokens and dollars, under `~/.local/state/ajeg/runs/`.
 
 **Why the reviewer always comes from another company.** One company's models share that company's blind spots and policies. A model that wrote the code tends to read it the way it wrote it, and a reviewer from the same company tends to agree. A reviewer from another company has different habits and misses different things, so it catches what the first one cannot see. Policies differ too: on 10 June 2026 [Fortune reported](https://fortune.com/2026/06/10/anthropic-accu-claude-fable-5-limits-capabilities-ai-researchers-developers/) that the Fable 5 system card described limits on some requests that were not visible to the user, later changed to a visible fallback. Passing tests are a gate, not proof, so the review stays even when they are green.
@@ -111,6 +113,7 @@ Put a `.build-kit.json` in your repo with your test command and where to log sco
 |---|---|
 | `verify.fullCmd` | The command that runs your full tests |
 | `verify.log` | The file where scores are kept |
+| `verify.ui` | The running app's `url` and `routes` for the screen check (`ajeg verify --ui`; once set, it also runs on its own when a change touches UI files); needs Playwright. See [docs/settings.md](docs/settings.md) |
 | `house_rules` | `true` turns on the House release rules (PolyForm licence text, the Required Notice, the House author, the template layout); default `false`: other repos get the universal checks only. Leak and security checks run either way. |
 | `rules.json` | Your release rules checked by `ajeg ship` |
 | `coder-rules.md` | Short rules every planner and coder follows in every project, new ones included (secrets, what never to run, your design and writing rules). Build's planner and coder start light and read this file plus the project's own CLAUDE.md or AGENTS.md |
@@ -146,7 +149,7 @@ To switch the check off: `/plugin configure ajeg@solancelab` or `/config` (untic
 - Tested on macOS, and on Linux in CI. Windows is untested.
 - The release gates are a seatbelt for honest mistakes, not a wall against a determined bypass. Details: [docs/settings.md](docs/settings.md#security).
 - It never stages, commits or publishes for you.
-- Run Ajeg on projects you trust, as you would run their tests: it reads a project's own settings and runs its own commands, so a project built to trick it could. Your own repos, and ones you cloned to contribute to and have looked over, are the intended use.
+- Run Ajeg on projects you trust, as you would run their tests, and while nothing else is changing that project's files: it reads a project's own settings and runs its own commands, so a project built to trick it could. Your own repos, and ones you cloned to contribute to and have looked over, are the intended use.
 
 ## How it works
 
