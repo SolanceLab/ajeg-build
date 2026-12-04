@@ -117,7 +117,7 @@ Plans, essays, critiques and scripts get a reviewer from a different company tha
 ```bash
 ajeg review <file> --brief "<what it must achieve, for whom>" --author-company <anthropic|openai|google|xai>
 ```
-Exit 0: zero findings. Exit 1: any finding, blocking or not (listed most serious first). Exit 2: it could not run (unknown author company, no different-company reviewer answered in the required format); never treat exit 2 as a pass.
+Exit 0: approved with nothing blocking (noted items are still listed). Exit 1: a blocking finding (all findings listed most serious first). Exit 2: it could not run (unknown author company, no different-company reviewer answered in the required format); never treat exit 2 as a pass.
 
 ## Notes for the calling session
 - Run long `ajeg prep` / `ajeg build` commands in the background (or with a 10-minute Bash timeout) so they never time out prematurely.

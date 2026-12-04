@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.1
+
+Prep now plans from what you agreed, and review stops failing on wording notes.
+
+- Fix: `ajeg prep` passed your approved goal (`--goal`) and sketch (`--sketch` / `--sketch-file`) only to the hand-off writer. The frame, plan, review and judge steps never saw them, so a plan could drop what you had agreed. They now reach the frame and every step that may see them. Without `--share-ask`, a model from another company still never receives the raw goal or sketch: it works from the public frame, which carries them in generic words.
+- Fix: the step that applies the judge's gaps now gets the approved goal and sketch too, and is told not to apply a gap that contradicts them; such a gap is recorded as not applied. Without `--share-ask` this step runs on Claude, like the frame and hand-off steps.
+- The planner's rule for keeping your literal wording out of `plan.md` now names the approved goal and sketch as well.
+- Change: `ajeg review` exits 0 when the reviewer approves with nothing blocking. Noted items are still ranked and printed in the report but no longer turn an approval into `FIX` (exit 1). The reviewer is told to block only on a real bug or an unmet requirement of the brief; wording polish and smaller suggestions go under Noted.
+
 ## 1.1.0
 
 Three new checks: a cross-company review of any written piece, a screen check of your app, and a clarify step for clear goals with loose details. A check that cannot run now says so with its own exit code instead of passing quietly. (`ajeg audit`, a check of another agent's claims against the actual changes, and Grok as a sandboxed reviewer are coming in 1.2.0.)

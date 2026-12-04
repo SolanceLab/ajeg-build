@@ -138,12 +138,12 @@ class ReviewTests(unittest.TestCase):
     def sha(self, p=None):
         return hashlib.sha256(Path(p or self.doc).read_bytes()).hexdigest()
 
-    def test_nonblocking_findings_exit_1_and_keep_labels(self):
+    def test_nonblocking_findings_exit_0_and_keep_labels(self):
         res = self.run_it({"codex": ("ok", APPROVE)})
-        self.assertEqual(res["status"], "FIX")
+        self.assertEqual(res["status"], "OK")
         self.assertEqual(res["verdict"], "APPROVE")
         self.assertEqual([(f["severity"], f["blocking"]) for f in res["findings"]], [("LOW", False)])
-        self.assertEqual(cli.exit_code_for("review", res), 1)
+        self.assertEqual(cli.exit_code_for("review", res), 0)
 
     def test_input_inside_run_dir_is_not_overwritten(self):
         report = self.dir / "run" / "REPORT.md"

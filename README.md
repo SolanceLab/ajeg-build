@@ -23,7 +23,7 @@ Made by House of Solance · free for noncommercial use · credit required
 
 Ajeg walks your AI through anything that ends up in a repo or in front of people, in seven steps, with a reviewer from another company checking the work before it ships.
 
-> 🆕 **New in 1.1.0:** `ajeg review` has a model from another company read any written piece, `ajeg verify --ui` checks your app's screens at four sizes, and `ajeg clarify` pins the loose details of a clear goal. A check that cannot run now says so (exit 2) instead of passing quietly.
+> 🆕 **New in 1.1.1:** `ajeg prep` now plans from the goal and sketch you agreed (they used to reach only the hand-off), and `ajeg review` passes an approval that has only noted items; it fails only on blocking findings.
 
 <table>
 <tr>

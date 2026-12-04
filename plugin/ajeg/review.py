@@ -1,7 +1,7 @@
 # ajeg — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
 """ajeg review — a reviewer from a different company reads one written file against a brief.
 
-Exit meaning (see cli.py): OK = no findings at all, FIX = findings (each keeps its blocking label), and a check that
+Exit meaning (see cli.py): OK = approved with nothing blocking (noted items still listed), FIX = blocking findings (each keeps its label), and a check that
 could not run (missing input, unknown author company, no different-company reviewer) is
 CANNOT_RUN / UNAVAILABLE_REVIEWER, never a pass and never a fall back to the author's company.
 """
@@ -254,6 +254,7 @@ def run_review(
         "## Noted\n- [LOW|MEDIUM] smaller points (or none)\n"
         "Include both sections, each with list items or the single line '- none', and no other sections.\n"
         "The VERDICT line comes first. Write nothing before it and nothing outside the two sections.\n"
+        "Block only on a real bug or a requirement of the brief that is not met. Wording polish, style and smaller suggestions go under ## Noted, never under ## Blocking.\n"
         "Be specific; quote the line. Do not praise."
     )
     errors: list[str] = []
@@ -297,8 +298,8 @@ def run_review(
         return finish("CANNOT_RUN", {**base, "note": "the file changed while it was being reviewed; run the review again"}, ["- The file changed during the review, so its hash no longer matches."])
 
     findings = rank_findings(blocking, noted)
-    # Exit 0 is a clean review: any finding, blocking or not, means the check found problems.
-    status = "OK" if verdict == "APPROVE" and not findings else "FIX"
+    # Exit 0 is an approval with nothing blocking; noted items stay ranked and printed but do not turn it into FIX.
+    status = "OK" if verdict == "APPROVE" and not blocking else "FIX"
     reviewer_co = COMPANY_OF[checked_by.split(":", 1)[0]]
     bullets = [
         f"- **File:** `{file_path}` (sha256 `{digest}`)",

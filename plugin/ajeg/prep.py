@@ -478,7 +478,7 @@ def run_prep(
             ask_rule = (
                 "Quote the literal ask of the owner."
                 if share_ask
-                else 'Keep the literal wording of the owner out of this file: write "Literal ask: kept local in frame.md" and restate the ask in generic words from frame-public.md.'
+                else 'Keep the literal wording of the owner out of this file, including the approved goal and sketch: write "Literal ask: kept local in frame.md" and restate the ask, goal and sketch in generic words from frame-public.md.'
             )
             prompt = (
                 task_template.replace("{FRAME}", str(frame_ref))
@@ -486,6 +486,15 @@ def run_prep(
             )
             if post:
                 prompt += post
+            if step in ("plan", "review", "judge") and (not outside or share_ask):
+                prompt += (
+                    f"\nApproved goal (from {clean_goal_source}; treat as decided by the owner): {clean_goal}\n"
+                )
+                if sketch.strip():
+                    prompt += (
+                        "Approved sketch (treat every line, lock, and boundary as decided by the owner):\n"
+                        f"<<<SKETCH\n{sketch.strip()}\nSKETCH>>>\n"
+                    )
             if step == "plan" and lessons_file is not None and (not outside or share_ask):
                 prompt += (
                     f"\nLessons approved on this machine by the owner (notes from past builds; weigh them as evidence, "
@@ -577,6 +586,13 @@ def run_prep(
         frame_ok, frame_by = run_step(
             "frame",
             f'FRAME this ask before planning. Ask (verbatim): """{ask}"""\n'
+            + f"Approved goal (from {clean_goal_source}; treat as decided by the owner; preserve it in === FRAME === and carry it into === FRAME-PUBLIC === in generic words, without private wording or names): {clean_goal}\n"
+            + (
+                "Approved sketch (treat every line, lock, and boundary as decided by the owner; preserve it in === FRAME === and carry its generic structure and constraints into === FRAME-PUBLIC === without private wording or names):\n"
+                f"<<<SKETCH\n{sketch.strip()}\nSKETCH>>>\n"
+                if sketch.strip()
+                else ""
+            )
             + (f"Session context: {context}\n" if context else "")
             + (
                 (
@@ -708,12 +724,28 @@ def run_prep(
                     gap_count = count_gaps(judge_text)
                     shutil.copy2(f("plan"), f("plan-revised"))
                     coder_entry = (chains.get("coder") or ["claude:sonnet"])[0]
+                    if not share_ask and not coder_entry.startswith("claude:"):
+                        # Privacy gate, as for frame and handoff: without share_ask the apply step stays on Claude,
+                        # so it can be given the approved goal and sketch it must not contradict.
+                        coder_entry = next((e for e in chains.get("coder", []) if e.startswith("claude:")), "claude:sonnet")
                     coder_outside = not coder_entry.startswith("claude:")
                     apply_prompt = (
                         f"Read {f('plan')} and {f('judge')}. Apply EVERY gap listed under '## Gaps' in {f('judge')} "
-                        f"to the plan, changing nothing else. Append a final section '## Review outcome' with one line per applied gap "
+                        f"to the plan, except a gap that contradicts the approved goal or sketch below, changing nothing else. Append a final section '## Review outcome' with one line per applied gap "
                         f"and a pointer to {final_f('judge')} for refuted points. "
                         f"Return ONLY the complete revised plan markdown as your final reply (start directly with '# Plan', no preamble or closing note)."
+                    )
+                    # Private mode is Claude-only above; shared mode may show the goal and sketch to any model.
+                    apply_prompt += (
+                        f"\nApproved goal (from {clean_goal_source}; treat as decided by the owner): {clean_goal}\n"
+                        + (
+                            "Approved sketch (treat every line, lock, and boundary as decided by the owner):\n"
+                            f"<<<SKETCH\n{sketch.strip()}\nSKETCH>>>\n"
+                            if sketch.strip()
+                            else ""
+                        )
+                        + "Never apply a gap that contradicts the approved goal or sketch: leave the plan as it is on that point "
+                        "and record it in '## Review outcome' as 'not applied: contradicts the approved goal or sketch'.\n"
                     )
                     applied = runner.invoke(
                         label="judge:apply",

@@ -75,7 +75,7 @@ The release gates are a seatbelt for honest mistakes by your own AI sessions, no
 
 ## `ajeg review`
 
-`ajeg review <file> --brief "<what it must achieve, for whom>"` sends the whole file to a reviewer from a different company than its author and prints ranked findings (HIGH, MEDIUM, LOW; blocking ones are never below MEDIUM). Exit 0: a clean review, no findings at all. Exit 1: any finding, blocking or not (each keeps its blocking label). Exit 2: it could not run.
+`ajeg review <file> --brief "<what it must achieve, for whom>"` sends the whole file to a reviewer from a different company than its author and prints ranked findings (HIGH, MEDIUM, LOW; blocking ones are never below MEDIUM). Exit 0: approved with nothing blocking (noted items are still listed). Exit 1: a blocking finding (each finding keeps its blocking label). The reviewer blocks only on a real bug or an unmet requirement of the brief; wording polish goes under Noted. Exit 2: it could not run.
 
 - Author's company (required): `--author-company anthropic|openai|google|xai` (provider names `claude|codex|agy|grok` also work). It is never looked up from earlier run records. Without it, or with an unknown value, exit 2.
 - The reply must hold exactly one `## Blocking` and one `## Noted` section, each `- none` or a list. Otherwise the reviewer is asked once more, then exit 2. A severity label needs text after it, and `FIX` needs at least one finding. Exit 0 needs `APPROVE` and both sections `none`.
