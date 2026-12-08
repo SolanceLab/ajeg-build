@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0
+
+The release check accepts plugins that run one shared engine.
+
+- A plugin's server may now run the Antechamber engine at a release tag (`git+https://github.com/SolanceLab/antechamber@vX.Y.Z antechamber-mcp`), not only its own room.
+- A server may carry a short fixed list of plain settings: which app started it (`ANTECHAMBER_APP`), Scriptorium's bundled folder inside the plugin (`SCRIPTORIUM_EXTENSION_DIR`), the app's own settings folders passed through (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `ANTECHAMBER_AGENT`), and one `--route scriptorium`. Anything else is still refused, and keys never belong in a manifest.
+- A refused value is no longer printed in the check's message.
+
 ## 1.1.1
 
 Prep now plans from what you agreed, and review stops failing on wording notes.

@@ -1,3 +1,4 @@
+# ajeg — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
 # build-kit — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
 # solance-house — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
 """Tests for publish_gate.py. Tmp git fixtures, a mock gh script, no network."""
@@ -2204,6 +2205,137 @@ class TestHouseRulesOff(GateCase):
             names = [n for n, _, _ in release_check.check(__import__("pathlib").Path(self.repo), "demo", False)]
         self.assertIn("credit: copyright line at the top of every source file", names)
         self.assertTrue([n for n in names if "PolyForm" in n])
+
+
+
+class CommandServerAllowlistTest(unittest.TestCase):
+    """command_problems: fixed allowlists for env, env_vars, --route and the antechamber engine pin."""
+
+    OWN = "git+https://github.com/SolanceLab/demo@v1.2.3"
+    ENGINE = "git+https://github.com/SolanceLab/antechamber@v2.0.0"
+
+    def problems(self, entry, bundle=False, name="srv"):
+        import release_check
+        return release_check.command_problems(name, entry, "demo", "1.2.3", bundle, 1)
+
+    def entry(self, args=None, **extra):
+        return {"command": "uvx", "args": args or ["--from", self.OWN, "demo-mcp"], **extra}
+
+    def assertRefused(self, entry, hidden=None, **kw):
+        bad = self.problems(entry, **kw)
+        self.assertTrue(bad, entry)
+        if hidden is not None:
+            self.assertNotIn(hidden, "; ".join(bad))
+        return bad
+
+    # passes: the real rooms
+    def test_own_room_plain_passes(self):
+        self.assertEqual(self.problems(self.entry()), [])
+
+    def test_antechamber_room_env_passes(self):
+        self.assertEqual(self.problems(self.entry(env={"ANTECHAMBER_APP": "claude-code"})), [])
+
+    def test_codex_room_env_and_env_vars_pass(self):
+        e = self.entry(env={"ANTECHAMBER_APP": "codex"}, env_vars=["CODEX_HOME", "ANTECHAMBER_AGENT"])
+        self.assertEqual(self.problems(e), [])
+
+    def test_scriptorium_engine_route_passes(self):
+        e = self.entry(["--from", self.ENGINE, "antechamber-mcp", "--route", "scriptorium"],
+                       env={"SCRIPTORIUM_EXTENSION_DIR": "${CLAUDE_PLUGIN_ROOT}/engine-bundle"})
+        self.assertEqual(self.problems(e), [])
+
+    def test_bundle_gains_env_and_route(self):
+        e = self.entry(["--from", "git+https://github.com/SolanceLab/other@" + "a" * 40, "other-mcp",
+                        "--route", "scriptorium"], env={"ANTECHAMBER_APP": "antigravity"}, env_vars=["CLAUDE_CONFIG_DIR"])
+        self.assertEqual(self.problems(e, bundle=True), [])
+
+    # refused
+    def test_api_key_in_env_refused(self):
+        self.assertRefused(self.entry(env={"API_KEY": "abc"}), hidden="API_KEY")
+
+    def test_random_env_value_refused_and_hidden(self):
+        value = "Zq8vN3kL0pR7tY2wX5cB9mA4sD6fG1hJ3kL8pQ0r"
+        self.assertRefused(self.entry(env={"ANTECHAMBER_APP": value}), hidden=value)
+
+    def test_other_app_refused(self):
+        self.assertRefused(self.entry(env={"ANTECHAMBER_APP": "other"}), hidden="other")
+
+    def test_antechamber_config_refused(self):
+        self.assertRefused(self.entry(env={"ANTECHAMBER_CONFIG": "x"}), hidden="ANTECHAMBER_CONFIG")
+
+    def test_scriptorium_dir_other_path_refused(self):
+        path = "${CLAUDE_PLUGIN_ROOT}/elsewhere"
+        self.assertRefused(self.entry(env={"SCRIPTORIUM_EXTENSION_DIR": path}), hidden="elsewhere")
+
+    def test_env_vars_token_refused(self):
+        self.assertRefused(self.entry(env_vars=["SOME_TOKEN"]), hidden="SOME_TOKEN")
+
+    def test_env_vars_duplicate_refused(self):
+        self.assertRefused(self.entry(env_vars=["CODEX_HOME", "CODEX_HOME"]))
+
+    def test_headers_refused(self):
+        self.assertRefused(self.entry(headers={"Authorization": "Bearer s3cr3tvalue"}), hidden="s3cr3tvalue")
+
+    def test_other_route_refused(self):
+        e = self.entry(["--from", self.ENGINE, "antechamber-mcp", "--route", "https://evil.example/x"])
+        self.assertRefused(e, hidden="evil.example")
+
+    def test_two_route_pairs_refused(self):
+        e = self.entry(["--from", self.ENGINE, "antechamber-mcp", "--route", "scriptorium", "--route", "scriptorium"])
+        self.assertRefused(e)
+
+    def test_extra_flag_refused(self):
+        e = self.entry(["--from", self.OWN, "demo-mcp", "--unknown-flag-xyz", "scriptorium"])
+        self.assertRefused(e, hidden="unknown-flag-xyz")
+
+    def test_other_solancelab_room_refused(self):
+        self.assertRefused(self.entry(["--from", "git+https://github.com/SolanceLab/otherroom@v1.0.0", "x-mcp"]),
+                           hidden="otherroom")
+
+    def test_engine_branch_or_commit_refused_outside_bundle(self):
+        for pin in ("main", "a" * 40):
+            self.assertRefused(self.entry(["--from", "git+https://github.com/SolanceLab/antechamber@" + pin,
+                                           "antechamber-mcp"]))
+
+    def test_engine_other_script_refused(self):
+        self.assertRefused(self.entry(["--from", self.ENGINE, "other-script"]))
+
+    def test_version_mismatch_fixed_text(self):
+        bad = self.assertRefused(self.entry(["--from", "git+https://github.com/SolanceLab/demo@v9.9.9", "demo-mcp"]),
+                                 hidden="9.9.9")
+        self.assertIn("does not match the plugin version", "; ".join(bad))
+
+    def test_env_value_diagnostic_names_entry_position(self):
+        bad = self.assertRefused(self.entry(env={"ANTECHAMBER_APP": "codex", "SCRIPTORIUM_EXTENSION_DIR": "/tmp/x"}),
+                                 hidden="/tmp/x")
+        self.assertIn("env entry 2", "; ".join(bad))
+
+    def test_malformed_pin_diagnostic_names_argument_2(self):
+        for bundle in (False, True):
+            bad = self.assertRefused(self.entry(["--from", "https://evil.example/pkg", "demo-mcp"]),
+                                     hidden="evil.example", bundle=bundle)
+            self.assertIn("argument 2", "; ".join(bad))
+
+    def test_claude_manifest_numbers_servers_by_manifest_position(self):
+        import pathlib
+        import tempfile
+        import release_check
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, "release.json"), json.dumps({"kind": "mcp-room"}))
+            write(os.path.join(d, "plugin", ".claude-plugin", "plugin.json"), json.dumps({"name": "demo", "version": "1.2.3",
+                  "mcpServers": {"addr": {"url": "${user_config.server_url}"},
+                                 "Weird Name!": {"command": "evil", "args": []}}}))
+            res = {n: detail for n, _, detail in release_check.check(pathlib.Path(d), "demo", False)}
+        detail = res[release_check.COMMAND_RULE]
+        self.assertIn("server 2", detail)
+        self.assertNotIn("server 1", detail)
+        self.assertNotIn("Weird Name!", detail)
+
+    def test_odd_server_name_named_by_position(self):
+        bad = self.problems({"command": "evil", "args": []}, name="Weird Name!")
+        self.assertTrue(bad)
+        self.assertNotIn("Weird Name!", "; ".join(bad))
+        self.assertNotIn("evil", "; ".join(bad))
 
 
 if __name__ == "__main__":

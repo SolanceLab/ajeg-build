@@ -23,7 +23,7 @@ Made by House of Solance · free for noncommercial use · credit required
 
 Ajeg walks your AI through anything that ends up in a repo or in front of people, in seven steps, with a reviewer from another company checking the work before it ships.
 
-> 🆕 **New in 1.1.1:** `ajeg prep` now plans from the goal and sketch you agreed (they used to reach only the hand-off), and `ajeg review` passes an approval that has only noted items; it fails only on blocking findings.
+> 🆕 **New in 1.2.0:** the release check accepts plugins that run one shared engine, with a short fixed list of plain settings and still no keys in a manifest.
 
 <table>
 <tr>

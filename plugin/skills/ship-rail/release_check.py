@@ -513,49 +513,110 @@ def read_codex(repo, pub):
     return True, data, None, target
 
 
-# A plugin may start its server itself: a command, not an address. It must be `uvx --from
-# git+https://github.com/SolanceLab/<room>@vX.Y.Z <script>` (our own repo, pinned to a tag) and carry nothing else
-# (no env, headers or keys), so a person installing it runs only a tagged release of this room.
-COMMAND_RULE = "plugin: server is a command pinned to this room's tag in our own repo, with no credentials"
+# A plugin may start its server itself: a command, not an address. It must be `uvx --from <pin> <script>`, where
+# the pin is this room's own repo at the plugin's version (git+https://github.com/SolanceLab/<room>@vX.Y.Z), or the
+# one engine room (git+https://github.com/SolanceLab/antechamber@vX.Y.Z, any release tag) run as antechamber-mcp.
+# After the script it may add one `--route scriptorium` pair. Besides command and args it may carry only `env` and
+# `env_vars`, each from a fixed allowlist of names (and, for env, values), so no credential rides in a manifest
+# and a person installing it runs only a tagged SolanceLab release. headers and every other key are refused.
+# Messages name a rejected key, value or argument by its position, never by what the manifest says.
+COMMAND_RULE = ("plugin: server is uvx pinned to this room's tag or the antechamber engine's tag, with only "
+                "allowlisted env, env_vars and --route; no credentials")
 COMMAND_SCRIPT = re.compile(r"[a-z0-9][a-z0-9_-]*")
 COMMAND_PIN = re.compile(r"git\+https://github\.com/SolanceLab/([A-Za-z0-9._-]+)@v(\d+\.\d+\.\d+)")
 # a bundle's command servers run the rooms it installs: any SolanceLab repo, at a release tag or a full commit
 BUNDLE_PIN = re.compile(r"git\+https://github\.com/SolanceLab/([A-Za-z0-9._-]+)@(v\d+\.\d+\.\d+|[0-9a-f]{40})")
+# the one engine room a plugin may run besides its own, and the script it runs from there
+ENGINE_ROOM = "antechamber"
+ENGINE_SCRIPT = "antechamber-mcp"
+# literal environment a command server may set: each name with the only values it may take
+COMMAND_ENV = {
+    "ANTECHAMBER_APP": frozenset({"claude-code", "codex", "antigravity"}),
+    "SCRIPTORIUM_EXTENSION_DIR": frozenset({"${CLAUDE_PLUGIN_ROOT}/engine-bundle", "${PLUGIN_ROOT}/engine-bundle"}),
+}
+# names a command server may pass through from the person's own environment
+COMMAND_ENV_VARS = frozenset({"CODEX_HOME", "CLAUDE_CONFIG_DIR", "ANTECHAMBER_AGENT"})
+COMMAND_ROUTE_FLAG = "--route"
+COMMAND_ROUTES = frozenset({"scriptorium"})
 
 
 def is_command_server(entry):
     return isinstance(entry, dict) and "command" in entry
 
 
-def command_problems(name, entry, room, version, bundle=False):
-    """What is wrong with one command server entry (empty list = fine)."""
+def _server_label(name, index):
+    if isinstance(name, str) and COMMAND_SCRIPT.fullmatch(name):
+        return name
+    return f"server {index}" if index is not None else "server"
+
+
+def command_problems(name, entry, room, version, bundle=False, index=None):
+    """What is wrong with one command server entry (empty list = fine). index is the server's 1-based position,
+    used in messages when its name is not a plain word."""
+    name = _server_label(name, index)
     bad = []
     if not isinstance(entry, dict):
         return [f"{name}: not an object"]
-    extra = sorted(str(k) for k in entry if k not in ("command", "args"))
+    extra = [i for i, k in enumerate(entry, 1) if k not in ("command", "args", "env", "env_vars")]
     if extra:
-        bad.append(f"{name}: carries {', '.join(extra)}; a command server has only command and args")
+        bad.append(f"{name}: carries a key it may not (key {', '.join(map(str, extra))}); "
+                   "a command server has only command, args, env and env_vars")
     if entry.get("command") != "uvx":
-        bad.append(f"{name}: command must be uvx ({entry.get('command')!r})")
+        bad.append(f"{name}: command must be uvx")
+    if "env" in entry:
+        env = entry["env"]
+        if not isinstance(env, dict):
+            bad.append(f"{name}: env is not an object")
+        else:
+            for i, (k, v) in enumerate(env.items(), 1):
+                if k not in COMMAND_ENV:
+                    bad.append(f"{name}: env key {i} is not allowed (only {', '.join(sorted(COMMAND_ENV))})")
+                elif not isinstance(v, str) or v not in COMMAND_ENV[k]:
+                    bad.append(f"{name}: env entry {i} ({k}) value is not allowed (only {', '.join(sorted(COMMAND_ENV[k]))})")
+    if "env_vars" in entry:
+        ev = entry["env_vars"]
+        if not isinstance(ev, list):
+            bad.append(f"{name}: env_vars is not a list")
+        else:
+            seen = set()
+            for i, k in enumerate(ev, 1):
+                if not isinstance(k, str) or k not in COMMAND_ENV_VARS:
+                    bad.append(f"{name}: env_vars name {i} is not allowed (only {', '.join(sorted(COMMAND_ENV_VARS))})")
+                elif k in seen:
+                    bad.append(f"{name}: env_vars name {i} repeats {k}")
+                else:
+                    seen.add(k)
     args = entry.get("args")
-    if not (isinstance(args, list) and len(args) == 3 and all(isinstance(a, str) for a in args) and args[0] == "--from"):
+    if not (isinstance(args, list) and len(args) >= 3 and all(isinstance(a, str) for a in args) and args[0] == "--from"):
         bad.append(f"{name}: args must be --from, a pinned address, and the script name")
         return bad
+    tail = args[3:]
+    if tail:
+        if len(tail) != 2:
+            bad.append(f"{name}: after the script name only one {COMMAND_ROUTE_FLAG} <route> pair is allowed "
+                       f"(argument {', '.join(str(i) for i in range(4, len(args) + 1))})")
+        elif tail[0] != COMMAND_ROUTE_FLAG:
+            bad.append(f"{name}: argument 4 is not allowed; only {COMMAND_ROUTE_FLAG} may follow the script name")
+        elif tail[1] not in COMMAND_ROUTES:
+            bad.append(f"{name}: argument 5 is not an allowed route (only {', '.join(sorted(COMMAND_ROUTES))})")
+    if not COMMAND_SCRIPT.fullmatch(args[2]):
+        bad.append(f"{name}: script name (argument 3) is not a plain name")
     if bundle:
         if not BUNDLE_PIN.fullmatch(args[1]):
-            bad.append(f"{name}: --from must be git+https://github.com/SolanceLab/<room>@vX.Y.Z or a full commit ({args[1]!r})")
-        if not COMMAND_SCRIPT.fullmatch(args[2]):
-            bad.append(f"{name}: script name {args[2]!r} is not a plain name")
+            bad.append(f"{name}: --from (argument 2) must be git+https://github.com/SolanceLab/<room>@vX.Y.Z or a full commit")
         return bad
     m = COMMAND_PIN.fullmatch(args[1])
     if not m:
-        bad.append(f"{name}: --from must be git+https://github.com/SolanceLab/{room}@vX.Y.Z ({args[1]!r})")
-    elif m.group(1) != room:
-        bad.append(f"{name}: --from points at {m.group(1)}, not this room ({room})")
-    elif version and m.group(2) != version:
-        bad.append(f"{name}: pinned v{m.group(2)} but the plugin version is {version}")
-    if not COMMAND_SCRIPT.fullmatch(args[2]):
-        bad.append(f"{name}: script name {args[2]!r} is not a plain name")
+        bad.append(f"{name}: --from (argument 2) must be git+https://github.com/SolanceLab/{room}@vX.Y.Z "
+                   f"or git+https://github.com/SolanceLab/{ENGINE_ROOM}@vX.Y.Z")
+    elif m.group(1) == room:
+        if version and m.group(2) != version:
+            bad.append(f"{name}: --from tag does not match the plugin version")
+    elif m.group(1) == ENGINE_ROOM:
+        if args[2] != ENGINE_SCRIPT:
+            bad.append(f"{name}: the {ENGINE_ROOM} engine runs only as {ENGINE_SCRIPT}")
+    else:
+        bad.append(f"{name}: --from points at another room, not this room ({room}) or {ENGINE_ROOM}")
     return bad
 
 
@@ -578,12 +639,12 @@ def codex_servers(repo, pub, problem, server_rel, room=None, version=None, bundl
         return False, f"{server_rel} has no servers under mcpServers"
     auth = "authorization"
     bad = []
-    for name, s in block.items():
+    for index, (name, s) in enumerate(block.items(), 1):
         if not isinstance(s, dict):
             bad.append(f"{name}: not an object")
             continue
         if is_command_server(s):
-            bad += command_problems(name, s, room, version, bundle)
+            bad += command_problems(name, s, room, version, bundle, index)
             continue
         url = s.get("url")
         try:
@@ -766,10 +827,12 @@ def check(repo, room, launch):
         if plugin_kind == "mcp-room":
             servers = servers if isinstance(servers, dict) else {}
             servers = {**servers, **scan_servers}
+            position = {k: i for i, k in enumerate(servers, 1)}  # manifest position, kept before filtering
             commands = {k: v for k, v in servers.items() if is_command_server(v)}
             addressed = {k: v for k, v in servers.items() if k not in commands}
             if commands:
-                cbad = [m for k, v in commands.items() for m in command_problems(k, v, room, pj.get("version"))]
+                cbad = [m for k, v in commands.items()
+                        for m in command_problems(k, v, room, pj.get("version"), index=position[k])]
                 rule(COMMAND_RULE, not cbad and not scan_errors, "; ".join(cbad + scan_errors) or ", ".join(sorted(commands)))
             if addressed or not commands:
                 rule("plugin: server address and key are settings (the key kept secret)",
