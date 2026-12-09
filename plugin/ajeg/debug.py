@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .build import parse_review_verdict, run_build
-from .config import COMPANY_OF, load_repo_settings
+from .config import company_of, load_repo_settings
 from .runner import ModelInvokeFn, ModelRunner
 from .transcript import RunTranscript
 
@@ -49,8 +49,8 @@ def run_debug(
     repo_path = settings.repo
     investigator = (settings.models.get("debug") or settings.models.get("planner") or ["claude:sonnet"])[0]
     raw_checkers = checker or settings.models.get("checker") or ["codex:default", "agy:default"]
-    inv_co = COMPANY_OF[investigator.split(":", 1)[0]]
-    checker_chain = [c for c in raw_checkers if COMPANY_OF[c.split(":", 1)[0]] != inv_co]
+    inv_co = company_of(investigator)
+    checker_chain = [c for c in raw_checkers if company_of(c) != inv_co]
     if not checker_chain:
         return {"status": "NO_DIFFERENT_COMPANY_REVIEWER", "note": "no checker from a different company than debugger"}
 

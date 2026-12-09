@@ -39,6 +39,27 @@ COMPANY_OF: dict[str, str] = {
     "grok": "xai",
 }
 
+_OPENAI_O_RE = re.compile(r"^o[0-9]")
+
+
+def company_of(entry: str) -> str:
+    """Return the company for a model entry (provider:model) or provider name.
+
+    For provider `agy`, the company is inferred from the model name because
+    Antigravity runs models from multiple companies. Unknown providers raise KeyError.
+    """
+    provider, _, model = entry.partition(":")
+    if provider == "agy":
+        m = model.lower()
+        if m.startswith("claude"):
+            return "anthropic"
+        if m.startswith("gpt") or _OPENAI_O_RE.match(m):
+            return "openai"
+        if m.startswith("grok"):
+            return "xai"
+        return "google"
+    return COMPANY_OF[provider]
+
 DEFAULT_MAX_STEP_SECONDS = 480.0
 DEFAULT_MAX_STEP_TURNS = 15
 LESSONS_CAP = 4000

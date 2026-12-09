@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .config import COMPANY_OF, load_repo_settings
+from .config import company_of, load_repo_settings
 from .git_ops import (
     branch_name,
     changed_files,
@@ -245,8 +245,8 @@ def run_build(
     raw_checkers = checker or settings.models.get("checker") or ["codex:default", "agy:default"]
 
     # Enforce different-company reviewer (never same company as coder).
-    coder_co = COMPANY_OF[coder_entry.split(":", 1)[0]]
-    checker_chain = [c for c in raw_checkers if COMPANY_OF[c.split(":", 1)[0]] != coder_co]
+    coder_co = company_of(coder_entry)
+    checker_chain = [c for c in raw_checkers if company_of(c) != coder_co]
     if not checker_chain:
         return {
             "status": "NO_DIFFERENT_COMPANY_REVIEWER",
@@ -327,8 +327,8 @@ def run_build(
     else:
         plan_feedback = ""
         plan_approved = False
-        planner_co = COMPANY_OF[planner_entry.split(":", 1)[0]]
-        plan_checkers = [c for c in raw_checkers if COMPANY_OF[c.split(":", 1)[0]] != planner_co]
+        planner_co = company_of(planner_entry)
+        plan_checkers = [c for c in raw_checkers if company_of(c) != planner_co]
         if not plan_checkers:
             return finish_and_report(
                 "NO_DIFFERENT_COMPANY_REVIEWER",
@@ -455,7 +455,7 @@ def run_build(
             "and do NOT run shell commands longer than 10 seconds (ajeg runs the test suite immediately after you finish). "
             "Perform all file reads and edits directly in this single turn, and end your final reply with CODER_COMPLETE on its own line "
             "ONLY after all planned edits are saved.\n"
-            if coder_entry.startswith("agy:")
+            if coder_entry.startswith("agy:")  # CLI provider check: agy headless runner rules apply regardless of model company
             else ""
         )
         coder_prompt = (
@@ -501,6 +501,7 @@ def run_build(
                 {"cycle": cycle, "last_reviewed_tree": last_reviewed_tree, "blocking": prev_blocking, "note": coded.note},
                 [f"- Coder failed on cycle {cycle}: {coded.note}"],
             )
+        # CLI provider check: agy headless runner requires CODER_COMPLETE regardless of model company.
         if coder_entry.startswith("agy:") and not re.search(r"^\s*CODER_COMPLETE\s*$", coded.text, re.M):
             return finish_and_report(
                 "CODER_INCOMPLETE",

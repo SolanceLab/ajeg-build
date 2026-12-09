@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import (
-    COMPANY_OF,
+    company_of,
     config_dir,
     home_dir,
     load_approved_lessons,
@@ -294,13 +294,11 @@ def run_prep(
     ws = settings.workspace
     chains = {k: list(v) for k, v in settings.models.items()}
 
-    # Privacy gate: without share_ask, frame and handoff stay on Claude only.
+    # Privacy gate (CLI provider check, not company): without share_ask, frame and handoff stay
+    # on the claude CLI so the private ask and transcript.dir never pass through outside CLIs like agy.
     if not share_ask:
         chains["frame"] = [e for e in chains.get("frame", []) if e.startswith("claude:")] or ["claude:haiku"]
         chains["handoff"] = [e for e in chains.get("handoff", []) if e.startswith("claude:")] or ["claude:sonnet"]
-
-    # Reviewer chain never includes Claude (different company checks the plan).
-    chains["review"] = [e for e in chains.get("review", []) if not e.startswith("claude:")]
 
     slug_val = _slug_for(ask, slug, share_ask)
     base_out = Path(out_dir).resolve() if out_dir else (ws / "specs")
@@ -473,6 +471,7 @@ def run_prep(
             if provider in logged_out:
                 skipped.append({"step": step, "entry": entry, "status": "logged_out", "note": "skipped: logged out earlier"})
                 continue
+            # CLI provider check (not company): private frame.md and transcript.dir stay on the claude CLI.
             outside = provider != "claude"
             frame_ref = f("frame-public") if (outside and not share_ask) else f("frame")
             ask_rule = (
@@ -674,8 +673,11 @@ def run_prep(
         }
 
     # ---- 5. Different-company Review ----
-    author_co = COMPANY_OF.get(plan_by.split(":", 1)[0], "anthropic")
-    chains["review"] = [e for e in chains.get("review", []) if COMPANY_OF[e.split(":", 1)[0]] != author_co]
+    try:
+        author_co = company_of(plan_by)
+    except KeyError:
+        author_co = "anthropic"
+    chains["review"] = [e for e in chains.get("review", []) if company_of(e) != author_co]
     review_ok, review_by = try_reuse("review")
     if not review_ok and from_step is not None and start_idx > PREP_STEPS.index("review"):
         return {"status": "ABORT_MISSING_PREREQ", "dir": str(prep_dir), "note": f"--from {from_step} requires a valid existing review.md in {prep_dir}"}
@@ -701,10 +703,13 @@ def run_prep(
             judged_by = judged_by_reused
             judge_note = "reused"
         else:
-            rev_provider = review_by.split(":", 1)[0]
+            try:
+                rev_co = company_of(review_by)
+            except KeyError:
+                rev_co = ""
             chains["judge"] = [
                 e for e in chains.get("judge", [])
-                if COMPANY_OF[e.split(":", 1)[0]] != author_co or (e.startswith("claude:") and rev_provider != "claude")
+                if company_of(e) != author_co or (company_of(e) == "anthropic" and rev_co != "anthropic")
             ]
             judged_ok, judged_by = run_step(
                 "judge",
@@ -725,9 +730,10 @@ def run_prep(
                     shutil.copy2(f("plan"), f("plan-revised"))
                     coder_entry = (chains.get("coder") or ["claude:sonnet"])[0]
                     if not share_ask and not coder_entry.startswith("claude:"):
-                        # Privacy gate, as for frame and handoff: without share_ask the apply step stays on Claude,
-                        # so it can be given the approved goal and sketch it must not contradict.
+                        # Privacy gate (CLI provider check, not company): without share_ask the apply step stays
+                        # on the claude CLI so the approved goal/sketch and transcript.dir stay off outside CLIs.
                         coder_entry = next((e for e in chains.get("coder", []) if e.startswith("claude:")), "claude:sonnet")
+                    # CLI provider check (not company): matches run_step's outside gate for transcript.dir access.
                     coder_outside = not coder_entry.startswith("claude:")
                     apply_prompt = (
                         f"Read {f('plan')} and {f('judge')}. Apply EVERY gap listed under '## Gaps' in {f('judge')} "

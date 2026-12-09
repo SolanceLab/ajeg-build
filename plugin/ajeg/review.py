@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .config import COMPANY_OF, ConfigError, load_repo_settings, validate_chain
+from .config import COMPANY_OF, ConfigError, company_of, load_repo_settings, validate_chain
 from .runner import ModelInvokeFn, ModelRunner
 from .transcript import RunTranscript
 
@@ -126,11 +126,14 @@ def _path_forms(raw: str) -> set[Path]:
 
 
 def normalize_company(value: str) -> str | None:
-    """Accept a company name (anthropic, openai, google, xai) or a provider name (claude, codex, agy, grok)."""
+    """Accept a company name (anthropic, openai, google, xai), a provider name, or a provider:model entry."""
     v = (value or "").strip().lower()
     if v in COMPANY_OF.values():
         return v
-    return COMPANY_OF.get(v)
+    try:
+        return company_of(v)
+    except KeyError:
+        return None
 
 
 def rank_findings(blocking: list[str], noted: list[str]) -> list[dict[str, Any]]:
@@ -234,7 +237,7 @@ def run_review(
         raw_chain = validate_chain("review", reviewer) if reviewer else (settings.models.get("review") or [])
     except ConfigError as exc:
         return cannot(str(exc))
-    chain = [e for e in raw_chain if COMPANY_OF[e.split(":", 1)[0]] != author_co]
+    chain = [e for e in raw_chain if company_of(e) != author_co]
     if not chain:
         return finish(
             "UNAVAILABLE_REVIEWER",
@@ -300,7 +303,7 @@ def run_review(
     findings = rank_findings(blocking, noted)
     # Exit 0 is an approval with nothing blocking; noted items stay ranked and printed but do not turn it into FIX.
     status = "OK" if verdict == "APPROVE" and not blocking else "FIX"
-    reviewer_co = COMPANY_OF[checked_by.split(":", 1)[0]]
+    reviewer_co = company_of(checked_by)
     bullets = [
         f"- **File:** `{file_path}` (sha256 `{digest}`)",
         f"- **Author company:** {author_co} ({source}) · **Reviewer:** {checked_by} ({reviewer_co}) · **Verdict:** {verdict}",
