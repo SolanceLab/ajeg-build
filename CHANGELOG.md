@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.2
+
+`ajeg ship` gathers each rule's evidence first.
+
+- A judgment rule in `rules.json` can carry `gather`: a list of read-only commands (git `log`, `show`, `diff`, `status`, `rev-parse`, `ls-files`, `grep`, `blame`, `cat-file`; or `cat`, `head`, `tail`, `ls`, `find`, `wc` without any option that writes). Ajeg runs them itself, caps the output, and puts it in front of the checker, which stays read-only. Before, a rule that asked the checker to run git could not be checked, because the checker has no shell, and ship stopped. Any other command fails the rule without running the checker.
+- Rules without `gather` behave as before; their prompt now says the checker cannot run commands.
+
 ## 1.2.1
 
 The reviewer's company is read from the model.

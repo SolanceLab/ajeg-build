@@ -23,7 +23,7 @@ Made by House of Solance · free for noncommercial use · credit required
 
 Ajeg walks your AI through anything that ends up in a repo or in front of people, in seven steps, with a reviewer from another company checking the work before it ships.
 
-> 🆕 **New in 1.2.1:** the reviewer's company is read from the model, so `agy:claude-…` counts as Anthropic and `agy:gemini-…` as Google: Claude on Antigravity can code while Gemini reviews, and Claude never reviews its own work.
+> 🆕 **New in 1.2.2:** a ship rule can list read-only commands (`gather`); Ajeg runs them and the read-only checker judges their output, so rules that need `git log` or `git show` get a real verdict.
 
 <table>
 <tr>
