@@ -57,9 +57,32 @@ Verify and Design use values from `.build-kit.json` only after `build-kit-trust 
 | File | What it holds |
 |---|---|
 | `settings.json` | `owner_name`, `workspace`, `owner`, `signer` (optional signing script), `private_words` and `private_ids` (your own names the release gate refuses), `house_rules` (true turns on the House release rules: PolyForm licence text, the Required Notice, the House author, the template layout; default false, so other repos get the universal checks only; leak and security checks run either way), `readme_byline` (one README line the private-name check lets through, exactly; default none), `handoff` (the shape you chose once), and path keys for the store and record checks |
-| `rules.json` | The laws the rule check inside `ajeg ship` audits: `{"script"?, "scriptLaws": [{key, needsRepo}], "rules": [{key, prompt, needsRepo}]}`. With no file the result is `NO_RULES`, never a pass |
+| `rules.json` | The laws the rule check inside `ajeg ship` audits: `{"script"?, "scriptLaws": [{key, needsRepo}], "rules": [{key, prompt, needsRepo, gather?}]}`. With no file the result is `NO_RULES`, never a pass |
 | `boundaries.json` | An array of strings: things fix agents must never touch. No 1.0.0 step reads it yet (the audit-fix workflow was retired); kept for a future fix step |
 | `coder-rules.md` | Markdown, kept short (a few hundred words): rules every planner and coder must follow in every project, new ones included. The planner and coder start without your global CLAUDE.md files, so put here what they must never break. With none, they follow only the project's own CLAUDE.md or AGENTS.md |
+
+### Evidence for judgment rules
+
+A judgment rule can use `gather` to give its read-only checker command output. For example, a secret scan can ask the checker to judge the diff from the latest commit.
+
+```json
+{
+  "rules": [
+    {
+      "key": "no-secrets",
+      "gather": [["git", "-C", "{repo}", "show", "HEAD"]],
+      "prompt": "Check the shown diff for accidentally committed secrets. Report the affected location without quoting the secret."
+    }
+  ]
+}
+```
+
+Each command is a list of argument strings. Ajeg replaces `{repo}` with the repository path and runs each command there with the inherited environment, closed stdin and a 30-second timeout. It uses no shell or pipes. The checker receives the command, combined stdout and stderr, and exit code before the rule text. Evidence is capped at 20,000 characters per command and 60,000 per rule, with `[truncated]` marking cut output. Gather only evidence the configured checker is authorized to receive.
+
+- Git allows `log`, `show`, `diff`, `status`, `rev-parse`, `ls-files`, `grep`, `blame` and `cat-file`. Use `-C <directory>` before the subcommand if needed. Output-file options such as `-o` and `--output` and options that enable external helpers are blocked.
+- File commands allow `cat`, `head`, `tail`, `ls`, `find` and `wc`. For `find`, actions that execute programs, delete files or write results to a file are blocked.
+
+Ajeg rejects malformed lists as configuration errors. A disallowed command or timeout blocks its rule before the checker runs. Without `gather`, the checker judges from files it can read.
 
 ## Lessons
 

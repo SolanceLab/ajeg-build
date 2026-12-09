@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -20,7 +21,113 @@ from .runner import ModelInvokeFn, ModelRunner, run_bounded_proc
 from .transcript import RunTranscript
 
 PATH_TOKEN_RE = re.compile(r"(?:~/|/)[^\s\"'`,;()<>]+")
+GATHER_RULE_LIMIT = 60_000
+GATHER_COMMAND_LIMIT = 20_000
 KEY_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+TRUNCATED = "\n[truncated]"
+GIT_GATHER_COMMANDS = {"log", "show", "diff", "status", "rev-parse", "ls-files", "grep", "blame", "cat-file"}
+FILE_GATHER_COMMANDS = {"cat", "head", "tail", "ls", "find", "wc"}
+GATHER_TIMEOUT = 30
+
+
+def _git_gather_subcommand(argv: list[str]) -> int:
+    # Allow -C <directory> ahead of the subcommand, but no config or pager overrides.
+    index = 1
+    while index + 1 < len(argv) and argv[index] == "-C":
+        index += 2
+    return index
+
+
+def _gather_violation(commands: Any) -> str:
+    if not isinstance(commands, list):
+        raise ValueError(f"gather command not allowed: {commands!r} (gather must be a list of argv lists)")
+    for argv in commands:
+        if (
+            not isinstance(argv, list) or not argv
+            or not all(isinstance(arg, str) and "\0" not in arg for arg in argv)
+            or not argv[0]
+        ):
+            raise ValueError(f"gather command not allowed: {argv!r} (expected a nonempty argv list)")
+
+    for argv in commands:
+        if not _gather_allowed(argv):
+            return f"gather command not allowed: {shlex.join(argv)}"
+    return ""
+
+
+def _gather_allowed(argv: list[str]) -> bool:
+    command = argv[0]
+    if command == "find":
+        forbidden = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fls"}
+        return not any(arg in forbidden or arg.startswith("-fprint") for arg in argv[1:])
+    if command != "git":
+        return command in FILE_GATHER_COMMANDS
+
+    index = _git_gather_subcommand(argv)
+    if index >= len(argv) or argv[index] not in GIT_GATHER_COMMANDS:
+        return False
+    subcommand = argv[index]
+    # Git accepts abbreviations of long options and groups short flags.
+    forbidden = {"--output", "--ext-diff", "--textconv", "--show-signature"}
+    if subcommand == "grep":
+        forbidden.add("--open-files-in-pager")
+    if subcommand == "cat-file":
+        forbidden.add("--filters")
+    for arg in argv[index + 1:]:
+        if arg == "--":
+            break
+        if arg.startswith("--"):
+            option = arg.split("=", 1)[0]
+            if any(name.startswith(option) for name in forbidden):
+                return False
+        elif arg.startswith("-") and ("o" in arg or (subcommand == "grep" and "O" in arg)):
+            return False
+    return True
+
+
+def _gather_exec_argv(argv: list[str]) -> list[str]:
+    if argv[0] != "git":
+        return argv
+    index = _git_gather_subcommand(argv)
+    subcommand = argv[index]
+    # Keep repo-configured Git helpers and optional index writes out of evidence collection.
+    git = ["git", "--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false"]
+    flags = []
+    if subcommand in {"diff", "log", "show"}:
+        flags.extend(["--no-ext-diff", "--no-textconv"])
+    elif subcommand == "blame":
+        flags.append("--no-textconv")
+    return git + argv[1:index + 1] + flags + argv[index + 1:]
+
+
+def _cap_evidence(evidence: str, limit: int) -> str:
+    if len(evidence) <= limit:
+        return evidence
+    return evidence[:limit - len(TRUNCATED)] + TRUNCATED
+
+
+def _gather_evidence(commands: list[list[str]], repo_path: Path) -> tuple[str, str]:
+    commands = [[arg.replace("{repo}", str(repo_path)) for arg in argv] for argv in commands]
+    violation = _gather_violation(commands)
+    if violation:
+        return "", violation
+
+    evidence = ""
+    rule_truncated = False
+    for argv in commands:
+        proc = run_bounded_proc(_gather_exec_argv(argv), cwd=repo_path, timeout_s=GATHER_TIMEOUT, idle_s=0)
+        header = f"$ {shlex.join(argv)}\nExit code: {proc.exit_code}\n"
+        if proc.timed_out:
+            header += f"Timed out after {GATHER_TIMEOUT} seconds.\n"
+            # Keep the timeout explanation visible even if earlier commands filled the budget.
+            failure = f"gather command timed out after {GATHER_TIMEOUT} seconds: {shlex.join(argv)}"
+            return _cap_evidence(header + proc.output, GATHER_COMMAND_LIMIT), failure
+        if not rule_truncated:
+            block = _cap_evidence(header + proc.output, GATHER_COMMAND_LIMIT)
+            combined = f"{evidence}\n\n{block}" if evidence else block
+            rule_truncated = len(combined) > GATHER_RULE_LIMIT
+            evidence = _cap_evidence(combined, GATHER_RULE_LIMIT)
+    return evidence, ""
 
 
 def _semver_key(path: Path) -> tuple[int, ...]:
@@ -215,7 +322,11 @@ def _load_rules(repo_path: Path, explicit_rules: str, trust_config: bool, settin
         prompt = o.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError(f"rule {k} needs a prompt")
-        out_rules.append({"key": k, "prompt": prompt, "needsRepo": bool(o.get("needsRepo", False))})
+        rule = {"key": k, "prompt": prompt, "needsRepo": bool(o.get("needsRepo", False))}
+        if "gather" in o:
+            rule["gather"] = o["gather"]
+            rule["gather_violation"] = _gather_violation(o["gather"])
+        out_rules.append(rule)
 
     return "OK", {"script": script, "scriptLaws": out_laws, "rules": out_rules}
 
@@ -321,12 +432,23 @@ def run_ship(
 
         judge_entry = (settings.models.get("ship") or settings.models.get("planner") or ["claude:sonnet"])[0]
         for rule in rules_cfg["rules"]:
+            heading = f"RULE CHECKER for repo {repo_path}.\nRule '{rule['key']}':\n"
+            rule_text = rule["prompt"].replace("{repo}", str(repo_path))
+            if "gather" in rule:
+                evidence, violation = "", rule["gather_violation"]
+                if not violation:
+                    evidence, violation = _gather_evidence(rule["gather"], repo_path)
+                if violation:
+                    rule_results.append({"key": rule["key"], "pass": False, "evidence": evidence, "violation": violation})
+                    continue
+                instructions = "Evidence gathered by Ajeg (read this; you cannot run commands)\n" + evidence + "\n\n"
+            else:
+                instructions = "You cannot run commands; judge only from files you can read.\n"
             r_prompt = (
-                f"RULE CHECKER for repo {repo_path}.\nRule '{rule['key']}':\n"
-                + rule["prompt"].replace("{repo}", str(repo_path))
+                heading + instructions + rule_text
                 + '\nReturn ONLY valid JSON: {"pass": true|false, "evidence": "...", "violation": "..."}'
             )
-            extra_dirs = _rule_extra_dirs(rule["key"], r_prompt, repo_path, settings.workspace)
+            extra_dirs = _rule_extra_dirs(rule["key"], heading + rule_text, repo_path, settings.workspace)
             res = runner.invoke(
                 label=f"ship:rule:{rule['key']}",
                 entry=judge_entry,

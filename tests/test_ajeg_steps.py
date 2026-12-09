@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1] / "plugin"
 sys.path.insert(0, str(ROOT))
@@ -17,7 +18,7 @@ from ajeg.config import load_handoff_setting
 from ajeg.debug import run_debug
 from ajeg.design import run_design, static_mock_check
 from ajeg.learn import decide_lesson, find_repeats, list_lessons, propose_lesson, record_walk
-from ajeg.runner import ModelResult
+from ajeg.runner import ModelResult, ProcResult
 from ajeg.ship import parse_script_law_lines, run_ship
 from ajeg.verify import run_verify
 
@@ -245,6 +246,13 @@ class SevenStepsTests(unittest.TestCase):
         gate.write_text("import sys\nprint('PASS all-checks')\nsys.exit(0)\n")
 
         def rule_invoker(label, provider, model, prompt, cwd, mode, prompt_path, raw_path):
+            self.assertEqual(mode, "read")
+            self.assertEqual(
+                prompt,
+                f"RULE CHECKER for repo {self.repo}.\nRule 'plain-docs':\n"
+                f"You cannot run commands; judge only from files you can read.\nCheck docs in {self.repo}"
+                '\nReturn ONLY valid JSON: {"pass": true|false, "evidence": "...", "violation": "..."}',
+            )
             return ModelResult("ok", '{"pass": true, "evidence": "docs clear", "violation": ""}', "", 0, 0.05)
 
         ok_ship = run_ship(repo=str(self.repo), rules_path=str(rules_file), gate_script=str(gate), invoker=rule_invoker)
@@ -258,6 +266,83 @@ class SevenStepsTests(unittest.TestCase):
         no_checks = run_ship(repo=str(self.repo), skip_gate=True)
         self.assertEqual(no_checks["status"], "NO_CHECKS_RUN")
         self.assertEqual((self.repo / "DEVLOG.md").read_text(), devlog_before)
+
+    def _run_ship_gather(self, gather, invoker):
+        rules_file = self.dir / "rules.json"
+        rules_file.write_text(json.dumps({
+            "rules": [{"key": "inspect-diff", "gather": gather, "prompt": "Judge the evidence from {repo}."}],
+        }))
+        return run_ship(repo=str(self.repo), rules_path=str(rules_file), skip_gate=True, invoker=invoker)
+
+    def test_ship_gathers_git_and_file_output_before_the_read_only_checker(self):
+        (self.repo / "gather proof.txt").write_text("gather proof\n", encoding="utf-8")
+
+        def rule_invoker(label, provider, model, prompt, cwd, mode, prompt_path, raw_path):
+            self.assertEqual(mode, "read")
+            self.assertEqual(cwd, self.repo)
+            self.assertIn(f"git -C {self.repo} show HEAD", prompt)
+            self.assertIn("+def f():", prompt)
+            self.assertIn("Exit code: 0", prompt)
+            self.assertIn("Exit code: 1", prompt)
+            self.assertIn("gather proof\n", prompt)
+            self.assertIn("missing.txt: No such file", prompt)
+            self.assertIn("Evidence gathered by Ajeg (read this; you cannot run commands)", prompt)
+            self.assertLess(prompt.index("gather proof\n"), prompt.index(f"Judge the evidence from {self.repo}."))
+            self.assertNotIn("{repo}", prompt)
+            return ModelResult("ok", '{"pass": true}', "", 0, 0.05)
+
+        result = self._run_ship_gather(
+            [["git", "-C", "{repo}", "show", "HEAD"], ["cat", "gather proof.txt", "missing.txt"]],
+            rule_invoker,
+        )
+        self.assertEqual(result["status"], "READY_TO_SHIP")
+
+    def test_ship_caps_each_command_and_total_rule_evidence(self):
+        (self.repo / "long.txt").write_text("é" * 21_000, encoding="utf-8")
+        for count, limit in ((1, 20_000), (4, 60_000)):
+            with self.subTest(count=count):
+                invoker = Mock(return_value=ModelResult("ok", '{"pass": true}', "", 0, 0.05))
+                result = self._run_ship_gather([["cat", "long.txt"]] * count, invoker)
+                self.assertEqual(result["status"], "READY_TO_SHIP")
+                prompt = invoker.call_args.kwargs["prompt"]
+                evidence = prompt.split("you cannot run commands)\n", 1)[1].split("\n\nJudge the evidence", 1)[0]
+                self.assertEqual(len(evidence), limit)
+                self.assertTrue(evidence.endswith("[truncated]"))
+                self.assertEqual(evidence.count("[truncated]"), 1 if count == 1 else 3)
+
+    def test_ship_blocks_disallowed_gather_before_running_any_commands(self):
+        for command in (
+            ["rm", "app.py"], ["git", "push"], ["git", "commit"], ["git", "log", "-o", "x"],
+            ["git", "diff", "--output=x"], ["find", ".", "-delete"], ["find", ".", "-fprint", "x"],
+            ["git", "diff", "--ext-diff"], ["git", "grep", "--open-files-in-pager"],
+        ):
+            with self.subTest(command=command), patch("ajeg.ship.run_bounded_proc") as gather_proc:
+                invoker = Mock()
+                result = self._run_ship_gather([["cat", "app.py"], command], invoker)
+                self.assertEqual(result["status"], "SHIP_BLOCKED")
+                self.assertEqual(result["violations"][0]["violation"], "gather command not allowed: " + " ".join(command))
+                gather_proc.assert_not_called()
+                invoker.assert_not_called()
+
+    def test_ship_rejects_gather_shell_strings_as_invalid_config(self):
+        invoker = Mock()
+        for gather in ("cat app.py", ["cat app.py"]):
+            with self.subTest(gather=gather), self.assertRaisesRegex(ValueError, "gather command not allowed"):
+                self._run_ship_gather(gather, invoker)
+        invoker.assert_not_called()
+
+    def test_ship_blocks_on_gather_timeout_and_keeps_partial_evidence(self):
+        invoker = Mock()
+        with patch("ajeg.ship.run_bounded_proc", return_value=ProcResult(124, "partial output", 30, timed_out=True)) as gather_proc:
+            result = self._run_ship_gather([["cat", "app.py"]], invoker)
+        gather_proc.assert_called_once_with(["cat", "app.py"], cwd=self.repo, timeout_s=30, idle_s=0)
+        invoker.assert_not_called()
+        self.assertEqual(result["status"], "SHIP_BLOCKED")
+        self.assertEqual(result["violations"][0]["violation"], "gather command timed out after 30 seconds: cat app.py")
+        self.assertEqual(
+            result["violations"][0]["evidence"],
+            "$ cat app.py\nExit code: 124\nTimed out after 30 seconds.\npartial output",
+        )
 
     def test_ship_plugin_gate_discovery_memory_dirs_map_hint_and_full_fail_lines(self):
         from ajeg.ship import _extract_gate_failures, _find_publish_gate, _rule_extra_dirs
