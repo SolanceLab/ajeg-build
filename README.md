@@ -23,7 +23,7 @@ Made by House of Solance · free for noncommercial use · credit required
 
 Ajeg walks your AI through anything that ends up in a repo or in front of people, in seven steps, with a reviewer from another company checking the work before it ships.
 
-> 🆕 **New in 1.2.0:** the release check accepts plugins that run one shared engine, with a short fixed list of plain settings and still no keys in a manifest.
+> 🆕 **New in 1.2.1:** the reviewer's company is read from the model, so `agy:claude-…` counts as Anthropic and `agy:gemini-…` as Google: Claude on Antigravity can code while Gemini reviews, and Claude never reviews its own work.
 
 <table>
 <tr>

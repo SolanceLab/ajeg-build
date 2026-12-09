@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.2.1
+
+The reviewer's company is read from the model.
 
 - Fix: cross-company reviewer checks now read a model entry's company from the model name, not only the CLI prefix (`agy:claude-…` is Anthropic, `agy:gpt-…` and `agy:o<digit>…` are OpenAI, `agy:grok-…` is xAI, and `agy:gemini-…` or `agy:default` is Google) across `ajeg build`, `ajeg review`, `ajeg prep`, and `ajeg debug`.
 
