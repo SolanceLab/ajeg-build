@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0
+
+Every model step counts its tokens.
+
+- agy (Gemini and the other models agy runs) and grok are now called with `--output-format json`. Ajeg reads the reply from that JSON and keeps the step's token usage; grok's reported cost in USD is kept too. Output that is not JSON is still read as plain text, as before.
+- Codex steps take their token count from the `tokens used` line Codex prints.
+- Run totals, the DEVLOG run line (`tokens`, `top:`) and each step in `run.json` now cover every provider, not only Claude. agy and grok steps also keep their raw `usage` object.
+
 ## 1.2.2
 
 `ajeg ship` gathers each rule's evidence first.

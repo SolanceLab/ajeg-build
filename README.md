@@ -23,7 +23,7 @@ Made by House of Solance · free for noncommercial use · credit required
 
 Ajeg walks your AI through anything that ends up in a repo or in front of people, in seven steps, with a reviewer from another company checking the work before it ships.
 
-> 🆕 **New in 1.2.2:** a ship rule can list read-only commands (`gather`); Ajeg runs them and the read-only checker judges their output, so rules that need `git log` or `git show` get a real verdict.
+> 🆕 **New in 1.3.0:** every model step counts its tokens, not only Claude's: Gemini (agy) and Grok are called with JSON output so their usage is kept (Grok's cost too), and Codex's token count is read from its output. Run totals and the DEVLOG line now cover every provider.
 
 <table>
 <tr>

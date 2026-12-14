@@ -377,7 +377,7 @@ class RunTranscript:
             key=lambda s: s["tokens"],
             reverse=True,
         )[:3]
-        top_str = ", ".join(f"{s['label']} {s['tokens']}" for s in top) or "no-claude-tokens"
+        top_str = ", ".join(f"{s['label']} {s['tokens']}" for s in top) or "no-tokens-reported"
         mins = max(1, round(t["duration_s"] / 60)) if t["duration_s"] >= 30 else f"{int(t['duration_s'])}s"
         dur = f"{mins}m" if isinstance(mins, int) else mins
         line = (
