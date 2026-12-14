@@ -296,6 +296,68 @@ def parse_claude_stream(raw: str) -> tuple[str, int, float, bool]:
     return final_text.strip(), tokens, cost_usd, is_error
 
 
+def _last_json_object(raw: str, wanted: Callable[[dict], bool]) -> dict | None:
+    """Last top-level JSON object in mixed CLI output (one line or pretty-printed) that passes wanted()."""
+    decoder = json.JSONDecoder()
+    found: dict | None = None
+    pos = raw.find("{")
+    while pos != -1:
+        try:
+            obj, end = decoder.raw_decode(raw, pos)
+        except (ValueError, RecursionError):
+            end = pos + 1
+        else:
+            if isinstance(obj, dict) and wanted(obj):
+                found = obj
+        pos = raw.find("{", end)
+    return found
+
+
+def _token_total(usage: dict, parts: tuple[str, ...]) -> int:
+    """usage.total_tokens when the CLI reports it, else the sum of the named parts."""
+    def num(key: str) -> int:
+        val = usage.get(key)
+        return int(val) if isinstance(val, (int, float)) else 0
+
+    if isinstance(usage.get("total_tokens"), (int, float)):
+        return num("total_tokens")
+    return sum(num(key) for key in parts)
+
+
+def parse_agy_json(raw: str) -> tuple[str, int, float, dict]:
+    """Parse agy --output-format json into (text, tokens, cost_usd, usage). agy reports no cost.
+
+    Output without such an object is returned whole, with no tokens.
+    """
+    obj = _last_json_object(raw, lambda o: "response" in o)
+    if obj is None:
+        return raw.strip(), 0, 0.0, {}
+    text = obj["response"].strip() if isinstance(obj["response"], str) else ""
+    usage = obj["usage"] if isinstance(obj.get("usage"), dict) else {}
+    return text, _token_total(usage, ("input_tokens", "output_tokens", "thinking_tokens")), 0.0, usage
+
+
+def parse_grok_json(raw: str) -> tuple[str, int, float, dict]:
+    """Parse grok --output-format json into (text, tokens, cost_usd, usage).
+
+    Output without a result object is returned whole, with no tokens.
+    """
+    obj = _last_json_object(raw, lambda o: o.get("type") == "result" or "result" in o)
+    if obj is None:
+        return raw.strip(), 0, 0.0, {}
+    text = obj["result"].strip() if isinstance(obj.get("result"), str) else ""
+    usage = obj["usage"] if isinstance(obj.get("usage"), dict) else {}
+    cost = obj.get("total_cost_usd")
+    cost_usd = float(cost) if isinstance(cost, (int, float)) else 0.0
+    return text, _token_total(usage, ("input_tokens", "output_tokens", "reasoning_tokens")), cost_usd, usage
+
+
+def parse_codex_tokens(raw: str) -> int:
+    """The count after codex's last "tokens used" line ("." or "," group thousands); 0 when absent."""
+    counts = re.findall(r"^[ \t]*tokens used\b[ \t]*:?\s*(\d+(?:[.,]\d+)*)", raw, re.IGNORECASE | re.MULTILINE)
+    return int(re.sub(r"[.,]", "", counts[-1])) if counts else 0
+
+
 def classify_result(
     *,
     exit_code: int,
@@ -421,6 +483,7 @@ class ModelRunner:
         tokens = 0
         cost_usd = 0.0
         is_error = False
+        usage: dict = {}
 
         if provider == "claude":
             cmd = [
@@ -490,6 +553,7 @@ class ModelRunner:
                 stdin_bytes=prompt.encode("utf-8"),
                 log_path=raw_path,
             )
+            tokens = parse_codex_tokens(proc.output)
             if out_raw.is_file() and not out_raw.is_symlink():
                 # Written after this call started: compared with the prompt just written, on the same clock.
                 if out_raw.stat().st_mtime_ns >= prompt_path.stat().st_mtime_ns:
@@ -529,6 +593,7 @@ class ModelRunner:
                 os.chmod(eff_prompt_path, 0o600)
             except OSError:
                 pass
+            cmd.extend(["--output-format", "json"])
             if model != "default":
                 cmd.extend(["--model", model])
             agy_dirs = [d for d in (extra_dirs or []) if Path(d).resolve() != self.transcript.dir.resolve()]
@@ -544,7 +609,7 @@ class ModelRunner:
                 log_path=raw_path,
                 env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
             )
-            answer_text = proc.output.strip()
+            answer_text, tokens, cost_usd, usage = parse_agy_json(proc.output)
         elif provider == "grok":
             if mode == "read":
                 res = ModelResult(
@@ -572,7 +637,7 @@ class ModelRunner:
                 os.chmod(prompt_path, 0o600)
             except OSError:
                 pass
-            cmd = ["grok", "-p", f"Read and follow every instruction in {prompt_path}.", "--cwd", str(cwd)]
+            cmd = ["grok", "-p", f"Read and follow every instruction in {prompt_path}.", "--cwd", str(cwd), "--output-format", "json"]
             if model != "default":
                 cmd.extend(["-m", model])
             proc = run_bounded_proc(
@@ -582,7 +647,7 @@ class ModelRunner:
                 idle_s=max(idle_s, timeout_s),
                 log_path=raw_path,
             )
-            answer_text = proc.output.strip()
+            answer_text, tokens, cost_usd, usage = parse_grok_json(proc.output)
         else:
             res = ModelResult(
                 status="error",
@@ -649,5 +714,6 @@ class ModelRunner:
             raw_log=raw_name,
             reply_file=reply_file,
             note=note,
+            usage=usage,
         )
         return res

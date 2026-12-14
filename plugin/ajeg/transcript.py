@@ -237,6 +237,7 @@ class RunTranscript:
         raw_log: str = "",
         reply_file: str = "",
         note: str = "",
+        usage: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         entry = {
             "seq": self.step_seq,
@@ -253,6 +254,8 @@ class RunTranscript:
             "reply_file": reply_file,
             "note": note,
         }
+        if usage:
+            entry["usage"] = usage
         self.steps.append(entry)
         self.event("step_done", **entry)
         self._save_run_json()
@@ -379,7 +382,7 @@ class RunTranscript:
         dur = f"{mins}m" if isinstance(mins, int) else mins
         line = (
             f"- {_local_stamp()} · session: ajeg · project: {self.project} · "
-            f"run ajeg:{self.workflow} {self.status} · tokens {t['claude_tokens']} · "
+            f"run ajeg:{self.workflow} {self.status} · tokens {t['total_tokens']} · "
             f"time {dur} · top: {top_str} · transcript: {self.dir}"
         )
         try:
